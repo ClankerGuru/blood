@@ -318,14 +318,26 @@ priv fn call_close_empty_gaps(mut s: State, args: Vec<CArg>) fails { blood.Unsup
     }
 }
 
-/// Whether `path` names the vouched std row `want` (a `std.` name). A same-named row another
-/// package declares is an ordinary function, so its call keeps its own body.
+priv fn std_name_is(raw: str, want: view str, allow_private: bool) -> bool {
+    raw != "" && (raw == want || (allow_private && blood.ingest.vis_is_private(raw) && blood.ingest.vis_label(raw) == want))
+}
+
+/// Whether `path` names the vouched std row `want` (a non-empty `std.` name). A same-named row
+/// another package declares is an ordinary function, so its call keeps its own body. `allow_self`
+/// admits an empty `SlotPath` against `env.home`; `allow_private` matches private-prefixed std
+/// bindings via `blood.ingest.vis_label`.
+priv fn vouched_std_row(env: Env, path: blood.SlotPath, want: view str, allow_self: bool, allow_private: bool) -> bool {
+    let named = if path.slots.len() == 0 {
+        allow_self && std_name_is(env.home, want, allow_private)
+    } else if blood.row_at(env.sigs, path) is Option.Some(row) && row.to_u64() < env.sigs.names.len() {
+        std_name_is(env.sigs.names[row.to_u64()], want, allow_private)
+    } else { false }
+    named && provide_row_trusted(env, path, true)
+}
+
+/// Whether `path` names an imported, public, vouched std row `want`.
 priv fn call_sig_is(env: Env, path: blood.SlotPath, want: view str) -> bool {
-    if path.slots.len() != 0 && blood.row_at(env.sigs, path) is Option.Some(row) {
-        let k = row.to_u64()
-        if k < env.sigs.names.len() { return env.sigs.names[k] == want && provide_row_trusted(env, path, true) }
-    }
-    false
+    vouched_std_row(env, path, want, false, false)
 }
 
 priv fn call_peel_discardable(env: Env, mut s: State, t: blood.TyId, at: blood.Site) -> bool fails { blood.Unsupported } {
@@ -374,10 +386,41 @@ priv fn call_push_base_discardable(env: Env, mut s: State, base: u32, at: blood.
     }
 }
 
+/// Whether `elem` may lower to `BirScalar.U8` (literal `u8`, transitive `SigNode.Refined` over
+/// `u8`, an uninstantiated type parameter or inference variable, or a refinement chain exceeding
+/// `SIG_WF_NOMINAL_HOPS`). `BufGrowU8` runs in byte mode and sets `len = cap` on `BirScalar.U8`,
+/// so callers must skip the un-truncated lowering whenever this returns `true`.
+priv fn call_elem_may_be_u8(env: Env, mut s: State, elem: blood.TyId, at: blood.Site) -> bool fails { blood.Unsupported } {
+    let cut = ty_cut(s)
+    let may = try {
+        let cur = elem
+        for _ in 0..(SIG_WF_NOMINAL_HOPS + 1) {
+            cur = elab_head(mut s, cur)
+            let idx = blood.Ordinal.index(cur)
+            if idx >= s.b.g.types.nodes.len() { break true }
+            match s.b.g.types.nodes[idx] {
+                blood.TyNode.Int { signed: false, bits: 8 } | blood.TyNode.Param | blood.TyNode.Infer => break true
+                blood.TyNode.Named => match refine_base(env, mut s, cur, at)? {
+                    .Some(next) => cur = next
+                    .None => break false
+                }
+                _ => break false
+            }
+        } else { true }
+    } catch {
+        err => {
+            ty_cut_back(mut s, cut)
+            fail err
+        }
+    }
+    ty_cut_back(mut s, cut)
+    may
+}
+
 /// Lower `Vec.len` / `Arena.len` to `buf_len` on field 0, `Vec.view_of` on a pure place to
 /// `buf_slice(v.items, 0, buf_len(v.items))`, `Vec.slice_mut` on a mutable addressable place to
 /// `buf_slice_mut(mut v.items, from, to)`, `Vec.filled` to `Vec { items: buf_filled(...) }`,
-/// non-`u8` `Vec.with_capacity` to `buf_new` + `buf_grow_u8` wrapped in `Vec`, `Vec.push` on a
+/// concretely non-`u8` `Vec.with_capacity` to `buf_new` + `buf_grow_u8` wrapped in `Vec`, `Vec.push` on a
 /// mutable addressable place to `buf_push(mut v.items, move x)`, and `Vec.swap` on a mutable
 /// addressable place to `buf_swap(mut v.items, i, j)`
 /// after generic bounds and `SealPatch`s have been recorded, so contracts/refined rules, the BIR
@@ -523,7 +566,7 @@ priv fn call_try_container_intrinsic(env: Env, mut s: State, origin: std.meta.Ex
             return Option.None
         }
         if std_vec(env, s, out, at)? is Option.Some(elem)
-            && !is_u8_ty(s.b.g.types, elem)
+            && !call_elem_may_be_u8(env, mut s, elem, at)?
             && call_discardable(env, mut s, elem, at)?
             && call_type_ok(env, mut s, elem, CallTypeRule.NoReferences, at)?
         {
@@ -577,7 +620,11 @@ priv fn call_mut_sealed(env: Env, s: State, move diags: Vec<blood.Diag>, arg: st
         if !call_on_mut_path(env, arg, id) { continue }
         if call_behind_view(env, s, std.meta.Expr { id: id.to_u64() }, first) {
             diags[k] = blood.Diag { code: blood.Code.CannotMutateImmutableBorrow, site: site(arg), args: [blood.DiagArg.Word { text: "this argument is behind a read-only `view`, so it cannot be passed `mut`" }] }
-        } else { diags[k].code = blood.Code.SealedFieldWrite }
+        } else {
+            diags[k].code = blood.Code.SealedFieldWrite
+            // A write keeps the field name, without the read's accessor context.
+            diags[k].args.truncate(1)
+        }
     }
     diags
 }

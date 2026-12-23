@@ -133,7 +133,8 @@ priv fn profile_finalize_and_save_receipt(req: ProfileRequest, pt: ProfileTarget
     let run_failure = move failure
     let (report_failure, next_exit, allow_save) = prof_profile_finalize_outcome(run_failure, sample_failure, exit_code)
     let duel_ck_mismatch = duel_opt is .Some(dl) && dl.verdict == "CHECKSUM_MISMATCH"
-    failure = prof_with_against_checksum_hint(report_failure, duel_ck_mismatch, req.sums is Option.Some)
+    let run_ck_mismatch = run_failure is .Some(rf) && rf.verdict == "CHECKSUM_MISMATCH"
+    failure = prof_with_checksum_hint(report_failure, duel_ck_mismatch, run_ck_mismatch && prof_can_suggest_no_checksum(req))
     let out_exit = next_exit
     let saved_opt: Option<str> = Option<str>.None
     let cmp_opt: Option<ProfileCompare> = Option<ProfileCompare>.None
@@ -311,34 +312,35 @@ pub fn profile_bin_standalone(req: ProfileRequest, emit_hash: str, fmt: blood.di
     let duel_opt: Option<ProfileDuel> = Option<ProfileDuel>.None
     let thr_opt: Option<ProfileThreadSweep> = Option<ProfileThreadSweep>.None
     let exit_code = 0u8
+    let allow_nck_hint = eff_req.sums is Option.None
     if eff_req.vs_cmd is .Some(vraw) && rival_argv is .Some(rargv) {
-        let d_ran = try { Result<(ProfileSummary, Option<u64>, ProfileDuel, u8), std.os.Errno>.Ok(prof_run_duel(bin, eff_req.args, vraw, rargv, eff_req.entry, eff_req.runs, eff_req.warmup, eff_req.bytes, sizes, rdir, eff_req.allow_exit, eff_req.no_checksum)?) } catch {
-            std.os.Errno { code } => Result<(ProfileSummary, Option<u64>, ProfileDuel, u8), std.os.Errno>.Err(std.os.Errno { code })
+        let d_ran = try { Result<(ProfileSummary, Option<u64>, ProfileDuel, u8), ProfRunError>.Ok(prof_run_duel(bin, eff_req.args, vraw, rargv, eff_req.entry, eff_req.runs, eff_req.warmup, eff_req.bytes, sizes, rdir, eff_req.allow_exit, eff_req.no_checksum)?) } catch {
+            error => Result<(ProfileSummary, Option<u64>, ProfileDuel, u8), ProfRunError>.Err(error)
         }
         match d_ran {
             .Ok(res) => { summary_opt = Option.Some(res.0); ck_opt = res.1; duel_opt = Option.Some(res.2); if res.3 > exit_code { exit_code = res.3 } }
-            .Err(error) => return prof_k2_error("run_failed", "duel failed (errno ${error.code})", fmt)
+            .Err(error) => return prof_run_error_rendered(ProfRunPhase.Duel, error, allow_nck_hint, fmt)
         }
     } else if eff_req.threads.len() == 0 {
-        let ran = try { Result<(ProfileSummary, Option<u64>), std.os.Errno>.Ok(prof_run_suite(bin, eff_req.args, eff_req.entry, eff_req.runs, eff_req.warmup, eff_req.bytes, sizes, rdir, eff_req.allow_exit, eff_req.no_checksum)?) } catch {
-            std.os.Errno { code } => Result<(ProfileSummary, Option<u64>), std.os.Errno>.Err(std.os.Errno { code })
+        let ran = try { Result<(ProfileSummary, Option<u64>), ProfRunError>.Ok(prof_run_suite(bin, eff_req.args, eff_req.entry, eff_req.runs, eff_req.warmup, eff_req.bytes, sizes, rdir, eff_req.allow_exit, eff_req.no_checksum)?) } catch {
+            error => Result<(ProfileSummary, Option<u64>), ProfRunError>.Err(error)
         }
         match ran {
             .Ok(pair) => { summary_opt = Option.Some(pair.0); ck_opt = pair.1 }
-            .Err(error) => return prof_k2_error("run_failed", "run failed (errno ${error.code})", fmt)
+            .Err(error) => return prof_run_error_rendered(ProfRunPhase.Run, error, allow_nck_hint, fmt)
         }
     }
     let sum_from_threads = false
     if eff_req.threads.len() > 0 {
-        let t_ran = try { Result<(ProfileThreadSweep, Option<ProfileSummary>, Option<u64>), std.os.Errno>.Ok(prof_run_threads(bin, eff_req.args, eff_req.threads, eff_req.runs, eff_req.warmup, eff_req.bytes, sizes, eff_req.entry, rdir, eff_req.no_checksum)?) } catch {
-            std.os.Errno { code } => Result<(ProfileThreadSweep, Option<ProfileSummary>, Option<u64>), std.os.Errno>.Err(std.os.Errno { code })
+        let t_ran = try { Result<(ProfileThreadSweep, Option<ProfileSummary>, Option<u64>), ProfRunError>.Ok(prof_run_threads(bin, eff_req.args, eff_req.threads, eff_req.runs, eff_req.warmup, eff_req.bytes, sizes, eff_req.entry, rdir, eff_req.no_checksum)?) } catch {
+            error => Result<(ProfileThreadSweep, Option<ProfileSummary>, Option<u64>), ProfRunError>.Err(error)
         }
         match t_ran {
             .Ok(tres) => {
                 thr_opt = Option.Some(tres.0)
                 if summary_opt is .None { summary_opt = tres.1; ck_opt = tres.2; sum_from_threads = true }
             }
-            .Err(error) => return prof_k2_error("run_failed", "thread sweep failed (errno ${error.code})", fmt)
+            .Err(error) => return prof_run_error_rendered(ProfRunPhase.ThreadSweep, error, allow_nck_hint, fmt)
         }
     }
     let parsed_stats_opt: Option<ProfParsedStats> = Option<ProfParsedStats>.None
@@ -473,6 +475,15 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
     let mode_lbl = if is_asm { "asm" } else if is_samply { "samply" } else { match mode { ProfileBuildMode.Static => "static", ProfileBuildMode.Release => "release", ProfileBuildMode.Hybrid => "hybrid" } }
     // The entry is resolved against the declarations before the check: nothing is `not_found`
     // and one dotted name in two packages is `ambiguous_target`, never two roots.
+    if req.target != "" {
+        let resolved_target = resolve_cli_target(req.target)
+        if blood.drive_core.apple_target_refusal(resolved_target) is .Some(why) {
+            return prof_k2_error("build_failed", why, fmt)
+        }
+        if (try blood.drive_core.Target.parse_or_host(resolved_target)) is .Err(blood.drive_core.TargetInvalid.Unrecognized { text }) {
+            return prof_k2_error("build_failed", blood.drive_core.unrecognized_target_message(text), fmt)
+        }
+    }
     let qroots: Qv2Roots = if req.cdylib {
         Qv2Roots.Cdylib { target: req.entry.clone() }
     } else {
@@ -498,7 +509,7 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
     }
     let parsed_target = match (try blood.drive_core.Target.parse_or_host(target_triple)).ok() {
         .Some(pt) => pt
-        .None => return prof_k2_error("build_failed", "unrecognized target '$target_triple'", fmt)
+        .None => return prof_k2_error("build_failed", blood.drive_core.unrecognized_target_message(target_triple), fmt)
     }
     let android_cc: Option<str> = if parsed_target.is_android() {
         let blood_cc = blood.drive_core.env_text("BLOOD_CC")
@@ -616,7 +627,7 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
         }
         return prof_run_samply(req, sbin, bin, report_target, 0u64, fmt)
     }
-    let bucket_of = Map.new<str, u8>(); let memo_of = Map.new<str, blood.Hash>(); let mirrored = Map.new<u8, Set<blood.Hash>>()
+    let bucket_of = Map.new<str, blood.emit.ShardBucket>(); let memo_of = Map.new<str, blood.Hash>(); let mirrored = Map.new<blood.emit.ShardBucket, Set<blood.Hash>>()
     for row in scan.fn_rows { if labels.hex_by_id.lookup(row.unit_id) is .Some(hx) { bucket_of.insert(hx.clone(), row.bucket); memo_of.insert(hx, row.memo) } }
     if scan.result.leaves is .Some(rec) {
         for sh in rec.shards {
@@ -707,34 +718,35 @@ fn exec_profile_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
             return err
         }
         let sizes = match prof_read_file(bin) { .Some(bb) => profile_binary_sizes(bb.view_of()), .None => ProfBinSizes { binary_bytes: 0, text_bytes: 0, stripped_bytes: 0 } }
+        let allow_nck_hint = req.sums is Option.None
         if req.vs_cmd is .Some(vraw) && rival_argv is .Some(rargv) {
-            let d_ran = try { Result<(ProfileSummary, Option<u64>, ProfileDuel, u8), std.os.Errno>.Ok(prof_run_duel(bin, req.args, vraw, rargv, req.entry, req.runs, req.warmup, req.bytes, sizes, rdir, req.allow_exit, req.no_checksum)?) } catch {
-                std.os.Errno { code } => Result<(ProfileSummary, Option<u64>, ProfileDuel, u8), std.os.Errno>.Err(std.os.Errno { code })
+            let d_ran = try { Result<(ProfileSummary, Option<u64>, ProfileDuel, u8), ProfRunError>.Ok(prof_run_duel(bin, req.args, vraw, rargv, req.entry, req.runs, req.warmup, req.bytes, sizes, rdir, req.allow_exit, req.no_checksum)?) } catch {
+                error => Result<(ProfileSummary, Option<u64>, ProfileDuel, u8), ProfRunError>.Err(error)
             }
             match d_ran {
                 .Ok(res) => { summary_opt = Option.Some(res.0); ck_opt = res.1; duel_opt = Option.Some(res.2); if res.3 > exit_code { exit_code = res.3 } }
-                .Err(error) => return prof_k2_error("run_failed", "duel failed (errno ${error.code})", fmt)
+                .Err(error) => return prof_run_error_rendered(ProfRunPhase.Duel, error, allow_nck_hint, fmt)
             }
         } else if req.threads.len() == 0 {
-            let ran = try { Result<(ProfileSummary, Option<u64>), std.os.Errno>.Ok(prof_run_suite(bin, req.args, req.entry, req.runs, req.warmup, req.bytes, sizes, rdir, req.allow_exit, req.no_checksum)?) } catch {
-                std.os.Errno { code } => Result<(ProfileSummary, Option<u64>), std.os.Errno>.Err(std.os.Errno { code })
+            let ran = try { Result<(ProfileSummary, Option<u64>), ProfRunError>.Ok(prof_run_suite(bin, req.args, req.entry, req.runs, req.warmup, req.bytes, sizes, rdir, req.allow_exit, req.no_checksum)?) } catch {
+                error => Result<(ProfileSummary, Option<u64>), ProfRunError>.Err(error)
             }
             match ran {
                 .Ok(pair) => { summary_opt = Option.Some(pair.0); ck_opt = pair.1 }
-                .Err(error) => return prof_k2_error("run_failed", "run failed (errno ${error.code})", fmt)
+                .Err(error) => return prof_run_error_rendered(ProfRunPhase.Run, error, allow_nck_hint, fmt)
             }
         }
         let sum_from_threads = false
         if req.threads.len() > 0 {
-            let t_ran = try { Result<(ProfileThreadSweep, Option<ProfileSummary>, Option<u64>), std.os.Errno>.Ok(prof_run_threads(bin, req.args, req.threads, req.runs, req.warmup, req.bytes, sizes, req.entry, rdir, req.no_checksum)?) } catch {
-                std.os.Errno { code } => Result<(ProfileThreadSweep, Option<ProfileSummary>, Option<u64>), std.os.Errno>.Err(std.os.Errno { code })
+            let t_ran = try { Result<(ProfileThreadSweep, Option<ProfileSummary>, Option<u64>), ProfRunError>.Ok(prof_run_threads(bin, req.args, req.threads, req.runs, req.warmup, req.bytes, sizes, req.entry, rdir, req.no_checksum)?) } catch {
+                error => Result<(ProfileThreadSweep, Option<ProfileSummary>, Option<u64>), ProfRunError>.Err(error)
             }
             match t_ran {
                 .Ok(tres) => {
                     thr_opt = Option.Some(tres.0)
                     if summary_opt is .None { summary_opt = tres.1; ck_opt = tres.2; sum_from_threads = true }
                 }
-                .Err(error) => return prof_k2_error("run_failed", "thread sweep failed (errno ${error.code})", fmt)
+                .Err(error) => return prof_run_error_rendered(ProfRunPhase.ThreadSweep, error, allow_nck_hint, fmt)
             }
         }
         let next_sum: Option<ProfileSummary> = match summary_opt {

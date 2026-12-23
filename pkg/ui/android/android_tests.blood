@@ -124,6 +124,96 @@ test "visible handles an empty scene cleanly" {
     assert nodes.len() == 0u64
 }
 
+priv enum AndroidFieldMsg { Typed { t: str } }
+
+priv struct AndroidFieldApp {
+    text: str = ""
+}
+
+priv fn android_field_draw(s: AndroidFieldApp, mut v: ui.View<AndroidFieldMsg>) {
+    v.col("root", ui.Box { w: .Fixed(240.0), h: .Fixed(80.0) }, |mut v| {
+        v.field("field", "Type here", s.text, ui.FieldSpec { h: .Fixed { pt: 44.0 } }) { move t =>
+            .Typed { t: move t }
+        }
+    })
+}
+
+priv fn android_field_on(
+    mut s: AndroidFieldApp,
+    move msg: AndroidFieldMsg,
+    move cmds: ui.Cmds<AndroidFieldMsg>,
+) -> ui.Cmds<AndroidFieldMsg> {
+    match msg { .Typed { t } => s.text = move t }
+    cmds
+}
+
+priv fn android_field_ev(kind: u32, mods: u32, a: i32, b: i32, t_ns: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods, a, b, t_ns }
+}
+
+test "route_with types characters into a focused field without inserting shortcuts" {
+    let s = ui.android.Surface.new<AndroidFieldMsg>(32u64, ui.tokens.Theme.Dark)
+    let app = AndroidFieldApp {}
+    ui.android.route_with(
+        mut s.inner.window,
+        mut app,
+        android_field_ev(ui.engine.EV_RESIZE, 0u32, 240 * 16, 80 * 16, 100u64),
+        android_field_draw,
+        android_field_on,
+    )
+    let _ = s.inner.window.step_with(app, mut s.inner.shell, ui.OutlineText {}, android_field_draw)
+    let field = ui.key("root").child("field")
+    s.inner.window.input_with(mut app, ui.Input.Focus { id: field }, android_field_draw, android_field_on)
+    assert s.inner.window.eph.focus == field
+
+    // These are the events native_activity.c emits for C, I, A, O on a hardware keyboard.
+    let keys: [(i32, u64); 4] = [(99, 2000u64), (105, 2100u64), (97, 2200u64), (111, 2300u64)]
+    for entry in keys {
+        ui.android.route_with(
+            mut s.inner.window,
+            mut app,
+            android_field_ev(ui.engine.EV_TEXT, 0u32, 0, entry.0, entry.1),
+            android_field_draw,
+            android_field_on,
+        )
+    }
+    assert app.text == "ciao"
+
+    // Space remains a named key, while Shift is reflected by the text scalar itself.
+    ui.android.route_with(
+        mut s.inner.window,
+        mut app,
+        android_field_ev(ui.engine.EV_KEY, 0u32, ui.engine.HOST_KEY_SPACE, 62, 2400u64),
+        android_field_draw,
+        android_field_on,
+    )
+    ui.android.route_with(
+        mut s.inner.window,
+        mut app,
+        android_field_ev(ui.engine.EV_TEXT, 2u32, 0, 67, 2500u64),
+        android_field_draw,
+        android_field_on,
+    )
+    assert app.text == "ciao C"
+
+    // Ctrl+A reaches the field as a shortcut and inserts nothing; the next character replaces it.
+    ui.android.route_with(
+        mut s.inner.window,
+        mut app,
+        android_field_ev(ui.engine.EV_KEY, 1u32, 97, 30, 2600u64),
+        android_field_draw,
+        android_field_on,
+    )
+    assert app.text == "ciao C"
+    ui.android.route_with(
+        mut s.inner.window,
+        mut app,
+        android_field_ev(ui.engine.EV_TEXT, 2u32, 0, 88, 2700u64),
+        android_field_draw,
+        android_field_on,
+    )
+    assert app.text == "X"
+}
 @derive(Copy, Eq)
 priv enum InputProbeMsg { Obs { tag: u8, shift: bool, ctrl: bool, right: bool, ok: bool } }
 
@@ -280,4 +370,75 @@ test "route_with forwards EV_KEY_UP, EV_MODS, EV_TEXT, MOD_REPEAT, and pointer m
     app.tags.clear()
     ui.android.route_with(mut s.inner.window, mut app, input_probe_ev(ui.engine.EV_DOWN, (1u32 << ui.engine.BUTTON_SHIFT) | 2u32, 20 * 16, 20 * 16, 2500u64), input_probe_draw, input_probe_on)
     assert app.tags.len() == 1u64 && app.tags[0u64] == 1u8 && app.right_shift_down
+}
+
+@derive(Copy, Eq)
+priv enum BackMsg { CloseDialog, Leave }
+
+@derive(Copy)
+priv struct BackApp {
+    dialog: bool = false
+    leaves: bool = false
+    reply: ui.Reply<BackMsg> = .Pass
+}
+
+priv fn back_draw(s: BackApp, mut v: ui.View<BackMsg>) {
+    v.col("root", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0) }, |mut v| {
+        v.col("box", ui.Box { w: .Fixed(100.0), h: .Fixed(100.0) }, |mut v| {
+            v.text("t", "Box", ui.StyleId.none())
+        })
+        v.on_input(|move e| if e.kind is ui.InputKind.Key { .. } { s.reply } else { .Pass })
+    })
+    if s.dialog { v.key(.Escape, ui.Mods {}, .CloseDialog) }
+    if s.leaves { v.key(.Escape, ui.Mods {}, .Leave) }
+}
+
+priv fn back_on(mut s: BackApp, move msg: BackMsg, move cmds: ui.Cmds<BackMsg>) -> ui.Cmds<BackMsg> {
+    match msg {
+        BackMsg.CloseDialog => s.dialog = false
+        BackMsg.Leave => cmds.quit()
+    }
+    cmds
+}
+
+/// Presses Escape, the key Android's Back arrives as, and answers whether the host would keep it.
+priv fn back_press(mut s: ui.android.Surface<BackMsg>, mut app: BackApp, t_ns: u64) -> bool {
+    s.inner.window.invalidate()
+    let _ = s.inner.window.step_with(app, mut s.inner.shell, ui.OutlineText {}, back_draw)
+    ui.android.route_with(mut s.inner.window, mut app, ev(ui.engine.EV_KEY, ui.engine.HOST_KEY_ESCAPE, 0, t_ns), back_draw, back_on)
+    (s.requests(0u32, false) & ui.android.REQ_HANDLED) != 0u32
+}
+
+test "requests reports REQ_HANDLED only for a Back press the app used" {
+    let s = ui.android.Surface.new<BackMsg>(16u64, ui.tokens.Theme.Dark)
+    let app = BackApp {}
+    ui.android.route_with(mut s.inner.window, mut app, ev(ui.engine.EV_RESIZE, 200 * 16, 200 * 16, 100u64), back_draw, back_on)
+    assert !back_press(mut s, mut app, 1000u64)
+
+    // The first press closes the dialog; the next one has nothing left to close.
+    app.dialog = true
+    assert back_press(mut s, mut app, 2000u64)
+    assert !app.dialog
+    assert !back_press(mut s, mut app, 3000u64)
+
+    // Quitting hands the press to Android, which finishes the activity.
+    app.leaves = true
+    assert !back_press(mut s, mut app, 4000u64)
+    assert s.inner.window.quit
+    assert !back_press(mut s, mut app, 5000u64)
+}
+
+test "requests follows the focused on_input handler's reply to Back" {
+    let s = ui.android.Surface.new<BackMsg>(16u64, ui.tokens.Theme.Dark)
+    let app = BackApp { reply: .Take }
+    ui.android.route_with(mut s.inner.window, mut app, ev(ui.engine.EV_RESIZE, 200 * 16, 200 * 16, 100u64), back_draw, back_on)
+    let _ = s.inner.window.step_with(app, mut s.inner.shell, ui.OutlineText {}, back_draw)
+    ui.android.route_with(mut s.inner.window, mut app, ev(ui.engine.EV_KEY, ui.engine.HOST_KEY_TAB, 0, 200u64), back_draw, back_on)
+    assert !s.inner.window.focused().is_none()
+
+    assert back_press(mut s, mut app, 1000u64)
+    app.reply = .Pass
+    assert !back_press(mut s, mut app, 2000u64)
+    app.reply = .Send(.CloseDialog)
+    assert back_press(mut s, mut app, 3000u64)
 }

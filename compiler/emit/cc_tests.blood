@@ -3,16 +3,19 @@
 /// in-process libLLVM test objects.
 namespace blood.emit;
 
-test "only Linux scopes as-needed to the implicit math library" {
+test "only Linux scopes as-needed to implicit base libraries" {
     let inputs = blood.drive_core.LinkInputs { libs: ["plugin"] }
     let linux = blood.drive_core.link_argv(blood.drive_core.LinkPlan { objects: [], out_path: "app", target: blood.drive_core.LINUX_X64 }, inputs.clone(), "in.rsp", "out", blood.drive_core.LinkLld.Lld)
     let at = linux.index_of("-Wl,--as-needed") ?? linux.len()
-    assert at + 2 < linux.len() && linux[at + 1] == "-lm" && linux[at + 2] == "-Wl,--pop-state"
+    assert at + 4 < linux.len() && linux[at + 1] == "-lm" && linux[at + 2] == "-ldl" && linux[at + 3] == "-lpthread" && linux[at + 4] == "-Wl,--pop-state"
     assert at > 0 && linux[at - 1] == "-Wl,--push-state"
-    assert (linux.index_of("-lplugin") ?? 0) > at + 2
+    assert (linux.index_of("-lplugin") ?? 0) > at + 4
+    let musl = blood.drive_core.link_argv(blood.drive_core.LinkPlan { objects: [], out_path: "app", target: blood.drive_core.LINUX_X64_MUSL }, inputs.clone(), "in.rsp", "out", blood.drive_core.LinkLld.Lld)
+    let mat = musl.index_of("-Wl,--as-needed") ?? musl.len()
+    assert mat + 2 < musl.len() && musl[mat + 1] == "-lm" && musl[mat + 2] == "-Wl,--pop-state"
     for target in [blood.drive_core.MACOS_ARM64, blood.drive_core.WINDOWS_X64] {
         let argv = blood.drive_core.link_argv(blood.drive_core.LinkPlan { objects: [], out_path: "app", target }, inputs.clone(), "in.rsp", "out", blood.drive_core.LinkLld.Absent)
-        assert !argv.contains("-Wl,--as-needed") && !argv.contains("-lm")
+        assert !argv.contains("-Wl,--as-needed") && !argv.contains("-lm") && !argv.contains("-ldl") && !argv.contains("-lpthread")
     }
     let wasm = blood.drive_core.link_wasm_argv(blood.drive_core.LinkPlan { objects: [], out_path: "app.wasm", target: blood.drive_core.WASM32_UNKNOWN }, inputs, "in.rsp", "out")
     assert !wasm.contains("-Wl,--as-needed") && !wasm.contains("-lm")
@@ -340,7 +343,7 @@ test "emit_format_pgo_report summarizes stale and unprofiled clang notes once pe
     assert msg_stale.contains("across 1/1 unit(s)")
     assert msg_stale.contains("coverage: provenance unknown")
     assert msg_stale.contains("top stale: foo (up to 42)")
-    assert msg_stale.contains("llvm-profdata") && msg_stale.contains("--pgo=use")
+    assert msg_stale.contains("matching llvm-profdata") && msg_stale.contains("`xcrun llvm-profdata`") && msg_stale.contains("--pgo=use")
     // Mixed IR PGO mismatch + IR PGO missing function + frontend `-Wprofile-instr-*` diagnostics.
     let ir2 = "warning: /tmp/v2.ll: no profile data available for function bar Hash = 456 up to 0 count discarded [-Wbackend-plugin]\n"
     let fe = "b.ll:1: warning: no profile data available [-Wprofile-instr-unprofiled]\n"
@@ -493,6 +496,83 @@ test "cc_pgo_snapshot repairs a corrupted same-length snapshot on a fresh read" 
         let held = blood.drive_core.disk_read(mut disk, snap)?
         assert blood.digest("b2.pgo.profdata.v1", held.view_of()).eq(blood.digest("b2.pgo.profdata.v1", good.view_of()))
         for e: std.sys.DirEntry in std.os.list_dir("$store/pgo")? { assert !e.name.starts_with(".tmp") }
+    }
+}
+
+test "compile_objects decorates --pgo=use profile format mismatches for Apple clang and explicit BLOOD_CC" {
+    if std.os.windows() { return }
+    provide { std.os.Libc } {
+        let prev_cc = blood.drive_core.env_text("BLOOD_CC")
+        defer { blood.drive_core.host_setenv("BLOOD_CC", prev_cc) }
+        let dir = blood.drive_core.scratch_work_dir("emit-cc-pgo-profdata-hint")?
+        defer { std.os.remove_all(dir) ?? () }
+
+        let store = "$dir/store"
+        let hb_prof = "$dir/hb.profdata"
+        std.os.mkdir_all(store)?
+        let disk = blood.drive_core.system_disk()
+        blood.drive_core.disk_replace_fast(mut disk, hb_prof, [0xffu8, 0x6cu8, 0x70u8, 0x72u8, 0x6fu8, 0x66u8, 0x69u8, 0x81u8])?
+        let snap_mode = cc_pgo_snapshot(store, blood.drive_core.PgoMode.Use { profdata: hb_prof })?
+
+        // 1. Apple Clang rejecting a Homebrew LLVM `.profdata` surfaces `xcrun llvm-profdata merge` and `BLOOD_CC`.
+        let apple_dir = "$dir/apple-bin"
+        std.os.mkdir_all(apple_dir)?
+        let apple_cc = "$apple_dir/clang"
+        cc_test_write_script(
+            apple_cc,
+            "#!/bin/sh\ncase \"$$1\" in\n  --version) printf 'Apple clang version 21.0.0 (clang-2100.4.1.1)\\nTarget: arm64-apple-darwin25.6.0\\nThread model: posix\\n'; exit 0 ;;\n  -dumpmachine) echo 'arm64-apple-darwin25.6.0'; exit 0 ;;\nesac\nprof=''\nfor a in \"$$@\"; do\n  case \"$$a\" in\n    -fprofile-use=*) prof=\"$${a#-fprofile-use=}\" ;;\n  esac\ndone\necho \"clang: error: Error in reading profile $$prof: unsupported instrumentation profile format version\" >&2\nexit 1\n",
+            true,
+        )?
+        blood.drive_core.host_setenv("BLOOD_CC", apple_cc)
+        let apple_flags = cc_target_flags_for_kind(
+            blood.drive_core.EmitPurpose.Release,
+            "arm64-apple-darwin",
+            "",
+            blood.drive_core.LtoMode.Full,
+            snap_mode,
+            blood.drive_core.LinkKind.Executable,
+        )
+        let apple_id = CcIdentity { version: "Apple clang version 21.0.0", target: "arm64-apple-darwin", flags: apple_flags, backend: CcBackend.Clang }
+        let (aplan, _) = emit_cc_test_plan("arm64-apple-darwin")
+        let acfg = emit_cc_test_cfg(apple_cc, apple_id)?
+        let apple_fault = try {
+            let _ = compile_objects(aplan, acfg, "$dir/objs-apple")?
+            EmitFault.DuplicateUnit { name: "unexpected-ok" }
+        } catch {
+            f => f
+        }
+        let apple_rendered = blood.diag.render_fault(emit_fault_to_fault(apple_fault, "repro.main"), .Compact)
+        assert apple_rendered.contains("cc exit 1:")
+        assert apple_rendered.contains("unsupported instrumentation profile format version")
+        assert apple_rendered.contains("hint: `--pgo=use` could not read the profile")
+        assert apple_rendered.contains("Apple Clang 21")
+        assert apple_rendered.contains("xcrun llvm-profdata merge -o")
+        assert apple_rendered.contains("BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang")
+
+        // 2. Explicit `BLOOD_CC` non-Apple Clang names its matching sibling `llvm-profdata` instead of `xcrun`.
+        let custom_dir = "$dir/llvm22/bin"
+        std.os.mkdir_all(custom_dir)?
+        let custom_cc = "$custom_dir/clang"
+        cc_test_write_script(
+            custom_cc,
+            "#!/bin/sh\ncase \"$$1\" in\n  --version) printf 'Homebrew clang version 22.1.8\\nTarget: arm64-apple-darwin25.6.0\\nThread model: posix\\n'; exit 0 ;;\n  -dumpmachine) echo 'arm64-apple-darwin25.6.0'; exit 0 ;;\nesac\necho 'clang: error: Error in reading profile /tmp/raw.profraw: invalid instrumentation profile data (bad magic)' >&2\nexit 1\n",
+            true,
+        )?
+        blood.drive_core.host_setenv("BLOOD_CC", custom_cc)
+        let custom_id = CcIdentity { version: "Homebrew clang version 22.1.8", target: "arm64-apple-darwin", flags: cc_pgo_flags(snap_mode), backend: CcBackend.Clang }
+        let (cplan, _) = emit_cc_test_plan("arm64-apple-darwin")
+        let ccfg = emit_cc_test_cfg(custom_cc, custom_id)?
+        let custom_err = try {
+            let _ = compile_objects(cplan, ccfg, "$dir/objs-custom")?
+            ""
+        } catch {
+            EmitFault.CcFailed { stderr, .. } => stderr
+            other => fail other
+        }
+        assert custom_err.contains("invalid instrumentation profile data (bad magic)")
+        assert custom_err.contains("Clang 22 (`$custom_cc`)")
+        assert custom_err.contains("`$custom_dir/llvm-profdata merge -o <out>.profdata <raw>.profraw`")
+        assert !custom_err.contains("xcrun llvm-profdata")
     }
 }
 
@@ -1908,7 +1988,7 @@ test "Windows ARM64 baseline uses -march=armv8-a+lse+crypto and cross-target emi
     // -march=armv8.<N>-a and -march=armv9-a translate to +v8.<N>a / +v9a target features for libLLVM.
     assert emit_armv_feature_attrs("-march=armv8-a") is Option.None
     assert emit_armv_feature_attrs("-march=armv8.2-a") == Option.Some { value: "+v8.2a" }
-    assert emit_armv_feature_attrs("-march=armv8.4-a+crypto+nosha2") == Option.Some { value: "+v8.4a,+crypto,-sha2" }
+    assert emit_armv_feature_attrs("-march=armv8.4-a+crypto+nosha2") == Option.Some { value: "+v8.4a,+crypto,+aes,+sha2,+sha3,+sm4,-sha2" }
     assert emit_armv_feature_attrs("-march=armv9-a") == Option.Some { value: "+v9a" }
     assert emit_armv_feature_attrs("-march=armv9.2-a+lse") == Option.Some { value: "+v9.2a,+lse" }
     let v9_o = emit_llvm_options(CcIdentity {
@@ -2038,7 +2118,7 @@ test "emit_target_cpu_attrs derives IR target-cpu/target-features across targets
     assert arm_n1_nofp == compiler.TargetCpuAttrs { cpu: "neoverse-n1", features: "-fp-armv8" }
     assert !compiler.target_has_dotprod(compiler.LlvmTarget.Aarch64Linux, arm_n1_nofp)
     let arm_n1_noc = emit_target_cpu_attrs(CcIdentity { version: "clang", target: "aarch64-unknown-linux-gnu", flags: ["-mcpu=neoverse-n1+crypto+NOCRYPTO"] })
-    assert arm_n1_noc == compiler.TargetCpuAttrs { cpu: "neoverse-n1", features: "+crypto,-crypto,-aes,-sha2" }
+    assert arm_n1_noc == compiler.TargetCpuAttrs { cpu: "neoverse-n1", features: "+crypto,-crypto,-aes,-sha2,-sha3,-sm4" }
     let arm_mcpu_march = emit_target_cpu_attrs(CcIdentity { version: "clang", target: "aarch64-unknown-linux-gnu", flags: ["-mcpu=neoverse-n1+nofp", "-march=armv8-a+crypto"] })
     assert arm_mcpu_march == compiler.TargetCpuAttrs { cpu: "neoverse-n1", features: "+crypto" }
     let arm_inc_target = emit_target_cpu_attrs(CcIdentity { version: "clang", target: "aarch64-unknown-linux-gnu", flags: ["-I", "--target=x86_64-unknown-linux-gnu", "-mgeneral-regs-only"] })
@@ -3710,6 +3790,286 @@ test "emit_cc_digest ignores BLOOD_CPU=x86-64-v3 for wasm32 and honors BLOOD_CPU
         blood.drive_core.host_setenv("BLOOD_CPU", "no-simd128")
         let wasm_no_simd = emit_cc_digest(mock_cc, "wasm32-unknown-unknown", rel)?
         assert wasm_no_simd.flags.contains("-mno-simd128") && !wasm_no_simd.flags.contains("-msimd128")
+
+        // #268 control: wasm32 with BLOOD_CPU=generic or none omits -msimd128 and lowers SimdIsa to Generic.
+        for opt_out in ["generic", "none"] {
+            blood.drive_core.host_setenv("BLOOD_CPU", opt_out)
+            let wasm_gen = emit_cc_digest(mock_cc, "wasm32-unknown-unknown", rel)?
+            assert !wasm_gen.flags.contains("-msimd128") && !wasm_gen.flags.contains("-mno-simd128")
+            assert wasm_gen.flags.contains("-mbulk-memory")
+            assert compiler.simd_isa_for(compiler.LlvmTarget.Wasm32Unknown, wasm_gen.flags.view_of()) == compiler.SimdIsa.Generic
+            assert !wasm_gen.digest.eq(wasm_base.digest)
+        }
+    }
+}
+
+test "cross-arch BLOOD_CPU honors target-arch overrides, isolates cache keys, enables android-arm64 dotprod, and preserves wasm32 generic/none" {
+    let lx = blood.drive_core.LINUX_X64
+    let mac = blood.drive_core.MACOS_ARM64
+    let android_triple = "aarch64-unknown-linux-android28"
+    let linux_arm_triple = "aarch64-unknown-linux-gnu"
+    provide { std.os.Libc } {
+        // Cross-arch x86_64 -> AArch64 honors AArch64 -march=armv*, -mcpu=*, bare AArch64 CPUs,
+        // -mgeneral-regs-only, and generic/none while rejecting native, host x86-64 CPUs, wasm flags,
+        // and malformed trailing '+'.
+        for tgt in [android_triple.clone(), "android-arm64", linux_arm_triple.clone(), "aarch64-pc-windows-msvc", "arm64-apple-darwin"] {
+            for ok in [
+                "-march=armv8.2-a+dotprod+fp16",
+                "-march=armv8.2-a+dotprod+lse",
+                "-march=armv8.4-a",
+                "-march=ARMV9-A+crypto",
+                "cortex-a55",
+                "cortex-a75",
+                "cortex-x1",
+                "cortex-a76",
+                "cortex-a76+fp16",
+                "-mcpu=cortex-x1",
+                "-mcpu=cortex-x1+fp16",
+                "apple-m1",
+                "neoverse-v2",
+                "oryon-1",
+                "generic+dotprod",
+                "-mgeneral-regs-only",
+                "generic",
+                "none",
+            ] {
+                assert cc_resolve_cpu_override_for_host("/no/such/clang", tgt, ok, lx) == .Override { value: ok.clone() }
+            }
+            for bad in [
+                "native",
+                "-march=native",
+                "-mcpu=native",
+                "-mcpu=native+dotprod",
+                "x86-64-v3",
+                "-march=x86-64-v3",
+                "-mcpu=x86-64-v3",
+                "znver4",
+                "no-simd128",
+                "-mno-simd128",
+                "-mcpu=cortex-m4",
+                "cortex-m4",
+                "-march=armv7-a",
+                "-march=armv8.0-a",
+                "-march=armv8-r",
+                "-mcpu=cortex-x1+avx2",
+                "-march=armv8.2-a+avx2",
+                "-march=armv8.2-a+pcdphint",
+                "-march=armv8.2-a+nopcdphint",
+                "-march=armv8.2-a+tme",
+                "-march=armv8.2-a+notme",
+                "-mcpu=cortex-x1+pcdphint",
+                "-mcpu=cortex-x1+tme",
+                "-march=armv8.2-a+",
+                "-mcpu=cortex-x1+",
+            ] {
+                assert cc_resolve_cpu_override_for_host("/no/such/clang", tgt, bad, lx) == .Override { value: "" }
+            }
+        }
+
+        // Cross-arch arm64 -> x86_64 honors x86-64 CPUs/flags while rejecting native, arm64 CPUs, -march=generic, and wasm flags.
+        for tgt in ["x86_64-unknown-linux-gnu", "linux-x64", "x86_64-pc-windows-msvc", "x86_64-apple-darwin"] {
+            for ok in ["x86-64", "x86-64-v3", "x86-64-v4", "znver4", "-march=x86-64-v4", "-mno-avx2", "-mgeneral-regs-only", "generic", "none"] {
+                assert cc_resolve_cpu_override_for_host("/no/such/clang", tgt, ok, mac) == .Override { value: ok.clone() }
+            }
+            for bad in ["native", "-march=native", "apple-m4", "-mcpu=apple-m4", "cortex-x1", "-march=armv8.2-a+dotprod", "-march=generic", "-march=prescott", "prescott", "-march=i686", "-march=athlon", "no-simd128"] {
+                assert cc_resolve_cpu_override_for_host("/no/such/clang", tgt, bad, mac) == .Override { value: "" }
+            }
+        }
+
+        // #268 control: wasm32 rejects AArch64/x86-64/native overrides and honors generic/none/no-simd128.
+        for bad in ["cortex-x1", "-march=armv8.2-a+dotprod+fp16", "apple-m1", "x86-64-v3", "native"] {
+            assert cc_resolve_cpu_override_for_host("/no/such/clang", "wasm32-unknown-unknown", bad, lx) == .Override { value: "" }
+        }
+        assert cc_resolve_cpu_override_for_host("/no/such/clang", "wasm32-unknown-unknown", "generic", lx) == .Override { value: "generic" }
+        assert cc_resolve_cpu_override_for_host("/no/such/clang", "wasm32-unknown-unknown", "none", lx) == .Override { value: "none" }
+        assert cc_resolve_cpu_override_for_host("/no/such/clang", "wasm32-unknown-unknown", "no-simd128", lx) == .Override { value: "no-simd128" }
+
+        // Short target spellings resolve architecture consistently in emit_cc_cpu_flag_for.
+        assert emit_cc_cpu_flag_for("android-arm64", "cortex-a76") == Option.Some { value: "-mcpu=cortex-a76" }
+        assert emit_cc_cpu_flag_for("android-arm64", "-march=armv8.2-a+dotprod+fp16") == Option.Some { value: "-march=armv8.2-a+dotprod+fp16" }
+        assert emit_cc_cpu_flag_for("linux-arm64", "") == Option.Some { value: "-march=armv8.2-a+dotprod+lse" }
+        assert emit_cc_cpu_flag_for("linux-x64", "x86-64-v4") == Option.Some { value: "-march=x86-64-v4" }
+
+        if std.os.target_os() > 1u8 { return }
+        let env_names: Vec<str> = [
+            "HOME",
+            "BLOOD_CC",
+            "BLOOD_RELEASE_CC",
+            "BLOOD_CPU",
+            "BLOOD_LTO",
+            "BLOOD_NO_LTO",
+            "BLOOD_PGO_GENERATE",
+            "BLOOD_PGO_USE",
+        ]
+        let saved_env: Vec<Option<str>> = [provide { std.sys.SystemEnv } { std.sys.Env.var(n) } for n in env_names]
+        defer {
+            for i in 0..env_names.len() {
+                if saved_env[i] is .Some(v) {
+                    blood.drive_core.host_setenv(env_names[i], v)
+                } else {
+                    native_test_unsetenv(env_names[i])
+                }
+            }
+        }
+        let dir = blood.drive_core.scratch_work_dir("cc-cross-blood-cpu-1066")?
+        defer { std.os.remove_all(dir) ?? () }
+        let home = "$dir/home"
+        std.os.mkdir_all(home)?
+        let mock_cc = "$dir/mock-clang"
+        cc_test_write_script(
+            mock_cc,
+            "#!/bin/sh\ncase \"$$1\" in\n  --version) echo 'clang version 21.0.0 (mock)' ;;\n  -dumpmachine) echo 'x86_64-unknown-linux-gnu' ;;\nesac\n",
+            true,
+        )?
+        blood.drive_core.host_setenv("HOME", home)
+        blood.drive_core.host_setenv("BLOOD_CC", mock_cc)
+        blood.drive_core.host_setenv("BLOOD_RELEASE_CC", "clang")
+        blood.drive_core.host_setenv("BLOOD_LTO", "off")
+        blood.drive_core.host_setenv("BLOOD_NO_LTO", "")
+        blood.drive_core.host_setenv("BLOOD_PGO_GENERATE", "")
+        blood.drive_core.host_setenv("BLOOD_PGO_USE", "")
+
+        let rel = blood.drive_core.EmitPurpose.Release
+        let cd = blood.drive_core.LinkKind.CDylib
+        blood.drive_core.host_setenv("BLOOD_CPU", "")
+        let base_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+        let base_cc = cc_identity_from_digest(base_info)
+        let base_attrs = emit_target_cpu_attrs(base_cc)
+        assert base_attrs == compiler.TargetCpuAttrs { cpu: "generic", features: "" }
+        assert !compiler.target_has_dotprod(compiler.LlvmTarget.Aarch64Android, base_attrs)
+
+        // BLOOD_CPU="-march=armv8.2-a+dotprod+fp16" flows into flags, IR attrs, target_has_dotprod,
+        // object cache keys, and LinkPlan LTO features on android-arm64.
+        blood.drive_core.host_setenv("BLOOD_CPU", "-march=armv8.2-a+dotprod+fp16")
+        let march_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+        let march_port = emit_cc_digest_portable(mock_cc, android_triple, rel)?
+        assert march_info.flags.contains("-march=armv8.2-a+dotprod+fp16")
+        assert march_port.flags.contains("-march=armv8.2-a+dotprod+fp16")
+        let march_cc = cc_identity_from_digest(march_info)
+        let march_attrs = emit_target_cpu_attrs(march_cc)
+        assert march_attrs == compiler.TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+dotprod,+fullfp16" }
+        assert compiler.target_has_dotprod(compiler.LlvmTarget.Aarch64Android, march_attrs)
+        let march_lp = link_plan_for(blood.drive_core.LinkPlan { objects: ["a.o"], out_path: "out/lib.so", purpose: rel, kind: cd, target: blood.drive_core.ANDROID_ARM64 }, march_cc, "/objs", false)
+        assert march_lp.lto_cpu == "generic" && march_lp.lto_features == "+v8.2a,+dotprod,+fullfp16"
+
+        // BLOOD_CPU=cortex-x1 and cortex-a76 flow into -mcpu=..., IR target-cpu, dotprod, and distinct cache keys.
+        blood.drive_core.host_setenv("BLOOD_CPU", "cortex-x1")
+        let x1_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+        assert x1_info.flags.contains("-mcpu=cortex-x1")
+        let x1_cc = cc_identity_from_digest(x1_info)
+        let x1_attrs = emit_target_cpu_attrs(x1_cc)
+        assert x1_attrs == compiler.TargetCpuAttrs { cpu: "cortex-x1", features: "" }
+        assert compiler.target_has_dotprod(compiler.LlvmTarget.Aarch64Android, x1_attrs)
+
+        blood.drive_core.host_setenv("BLOOD_CPU", "cortex-a76")
+        let a76_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+        assert a76_info.flags.contains("-mcpu=cortex-a76")
+        let a76_cc = cc_identity_from_digest(a76_info)
+        assert compiler.target_has_dotprod(compiler.LlvmTarget.Aarch64Android, emit_target_cpu_attrs(a76_cc))
+
+        // -march=armv8.4-a, cortex-a55, and cortex-a75 also enable FEAT_DotProd on android-arm64.
+        for dp_ov in ["-march=armv8.4-a", "cortex-a55", "cortex-a75"] {
+            blood.drive_core.host_setenv("BLOOD_CPU", dp_ov)
+            let dp_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+            let dp_cc = cc_identity_from_digest(dp_info)
+            assert compiler.target_has_dotprod(compiler.LlvmTarget.Aarch64Android, emit_target_cpu_attrs(dp_cc))
+        }
+
+        // Clang AArch64 -mcpu= driver aliases canonicalize to LLVM backend processor names (and
+        // compensating features for grace) in IR attrs & LTO.
+        let grace_feats = "-rand,+aes,+sha2,+sha3,+sm4,+sve2-aes,+sve2-sha3,+sve2-sm4"
+        for (alias_cpu, canon_cpu, want_feats, want_dp) in [
+            ("grace", "neoverse-v2", grace_feats.clone(), true),
+            ("cobalt-100", "neoverse-n2", "", true),
+            ("apple-a18", "apple-m4", "", true),
+            ("apple-s6", "apple-a13", "", true),
+            ("cyclone", "apple-a7", "", false),
+        ] {
+            blood.drive_core.host_setenv("BLOOD_CPU", alias_cpu)
+            let alias_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+            let alias_cc = cc_identity_from_digest(alias_info)
+            let alias_attrs = emit_target_cpu_attrs(alias_cc)
+            assert alias_attrs == compiler.TargetCpuAttrs { cpu: canon_cpu.clone(), features: want_feats.clone() }
+            assert compiler.target_has_dotprod(compiler.LlvmTarget.Aarch64Android, alias_attrs) == want_dp
+            let alias_lp = link_plan_for(blood.drive_core.LinkPlan { objects: ["a.o"], out_path: "out/lib.so", purpose: rel, kind: cd, target: blood.drive_core.ANDROID_ARM64 }, alias_cc, "/objs", false)
+            assert alias_lp.lto_cpu == canon_cpu && alias_lp.lto_features == want_feats
+        }
+        // Grace carries AES+SHA2 crypto in SimdIsa as well as IR target-features, and +nocrypto /
+        // +nosve2-{aes,sha3,sm4,bitperm} emit the full LLVM negation set Clang emits.
+        let grace_flags: Vec<str> = ["-mcpu=grace"]
+        assert compiler.simd_isa_for(compiler.LlvmTarget.Aarch64Android, grace_flags.view_of()) == compiler.SimdIsa.NeonCrypto
+        blood.drive_core.host_setenv("BLOOD_CPU", "grace+nocrypto")
+        let grace_noc_cc = cc_identity_from_digest(emit_cc_digest_for(mock_cc, android_triple, rel, cd)?)
+        assert emit_target_cpu_attrs(grace_noc_cc) == compiler.TargetCpuAttrs { cpu: "neoverse-v2", features: "${grace_feats},-crypto,-aes,-sha2,-sha3,-sm4" }
+        assert compiler.simd_isa_for(compiler.LlvmTarget.Aarch64Android, grace_noc_cc.flags.view_of()) == compiler.SimdIsa.Neon
+        // Re-enabling +crypto on v8.4+/v9+/grace restores SHA3+SM4 alongside AES+SHA2, while v8.0-8.3 keeps AES+SHA2 only.
+        blood.drive_core.host_setenv("BLOOD_CPU", "grace+nocrypto+crypto")
+        let grace_re_cc = cc_identity_from_digest(emit_cc_digest_for(mock_cc, android_triple, rel, cd)?)
+        assert emit_target_cpu_attrs(grace_re_cc) == compiler.TargetCpuAttrs { cpu: "neoverse-v2", features: "${grace_feats},-crypto,-aes,-sha2,-sha3,-sm4,+crypto,+aes,+sha2,+sha3,+sm4" }
+        assert compiler.simd_isa_for(compiler.LlvmTarget.Aarch64Android, grace_re_cc.flags.view_of()) == compiler.SimdIsa.NeonCrypto
+        blood.drive_core.host_setenv("BLOOD_CPU", "-march=armv8.4-a+nocrypto+crypto")
+        let v84_re_cc = cc_identity_from_digest(emit_cc_digest_for(mock_cc, android_triple, rel, cd)?)
+        assert emit_target_cpu_attrs(v84_re_cc) == compiler.TargetCpuAttrs { cpu: "generic", features: "+v8.4a,-crypto,-aes,-sha2,-sha3,-sm4,+crypto,+aes,+sha2,+sha3,+sm4" }
+        blood.drive_core.host_setenv("BLOOD_CPU", "-march=armv8.2-a+nocrypto+crypto")
+        let v82_re_cc = cc_identity_from_digest(emit_cc_digest_for(mock_cc, android_triple, rel, cd)?)
+        assert emit_target_cpu_attrs(v82_re_cc) == compiler.TargetCpuAttrs { cpu: "generic", features: "+v8.2a,-crypto,-aes,-sha2,-sha3,-sm4,+crypto" }
+        for (sve_shorthand, sve_neg) in [
+            ("sve2-aes", "-sve-aes,-sve2-aes"),
+            ("sve2-sha3", "-sve-sha3,-sve2-sha3"),
+            ("sve2-sm4", "-sve-sm4,-sve2-sm4"),
+            ("sve2-bitperm", "-sve-bitperm,-sve2-bitperm"),
+        ] {
+            blood.drive_core.host_setenv("BLOOD_CPU", "grace+no$sve_shorthand")
+            let gn_cc = cc_identity_from_digest(emit_cc_digest_for(mock_cc, android_triple, rel, cd)?)
+            assert emit_target_cpu_attrs(gn_cc) == compiler.TargetCpuAttrs { cpu: "neoverse-v2", features: "${grace_feats},$sve_neg" }
+        }
+
+        // AArch64 CLI extension modifiers map to their LLVM backend feature names for both + and +no.
+        for (cli_ext, llvm_feat) in [
+            ("rng", "rand"),
+            ("memtag", "mte"),
+            ("fcma", "complxnum"),
+            ("jscvt", "jsconv"),
+            ("pmuv3", "perfmon"),
+            ("predres2", "specres2"),
+            ("profile", "spe"),
+        ] {
+            blood.drive_core.host_setenv("BLOOD_CPU", "-march=armv8.2-a+$cli_ext+no$cli_ext")
+            let ext_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+            let ext_cc = cc_identity_from_digest(ext_info)
+            let ext_attrs = emit_target_cpu_attrs(ext_cc)
+            assert ext_attrs == compiler.TargetCpuAttrs { cpu: "generic", features: "+v8.2a,+$llvm_feat,-$llvm_feat" }
+        }
+
+        // Invalid or unsupported AArch64 flags never leak into android-arm64.
+        for bad_arm in ["-mcpu=cortex-m4", "-march=armv7-a", "-march=armv8-r", "-mcpu=cortex-x1+avx2", "-march=armv8.2-a+pcdphint", "-march=armv8.2-a+tme"] {
+            blood.drive_core.host_setenv("BLOOD_CPU", bad_arm)
+            let bad_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+            assert bad_info.digest.eq(base_info.digest)
+        }
+
+        // Cache keys and digests separate baseline, -march=armv8.2-a+dotprod+fp16, cortex-x1, and cortex-a76.
+        assert !base_info.digest.eq(march_info.digest)
+        assert !base_info.digest.eq(x1_info.digest)
+        assert !march_info.digest.eq(x1_info.digest)
+        assert !x1_info.digest.eq(a76_info.digest)
+        assert !blood.Hash.of_def(emit_obj_key(base_cc, "u")).eq(blood.Hash.of_def(emit_obj_key(march_cc, "u")))
+        assert !blood.Hash.of_def(emit_obj_key(x1_cc, "u")).eq(blood.Hash.of_def(emit_obj_key(a76_cc, "u")))
+
+        // BLOOD_CPU=native on cross android-arm64 never emits -mcpu=native and matches portable baseline.
+        blood.drive_core.host_setenv("BLOOD_CPU", "native")
+        let nat_info = emit_cc_digest_for(mock_cc, android_triple, rel, cd)?
+        assert !nat_info.flags.contains("-mcpu=native") && !nat_info.flags.contains("-march=native")
+        assert nat_info.digest.eq(base_info.digest)
+
+        // linux-arm64 cross-compile with BLOOD_CPU=cortex-a76 honors override while generic omits default.
+        blood.drive_core.host_setenv("BLOOD_CPU", "cortex-a76")
+        let lin_a76 = emit_cc_digest(mock_cc, linux_arm_triple, rel)?
+        assert lin_a76.flags.contains("-mcpu=cortex-a76")
+        blood.drive_core.host_setenv("BLOOD_CPU", "generic")
+        let lin_gen = emit_cc_digest(mock_cc, linux_arm_triple, rel)?
+        assert !lin_gen.flags.contains("-mcpu=cortex-a76") && !lin_gen.flags.contains("-march=armv8.2-a+dotprod+lse")
+        assert !lin_a76.digest.eq(lin_gen.digest)
     }
 }
 test "MACOSX_DEPLOYMENT_TARGET parser validates format, bounds, whitespace, and non-macOS targets" {
@@ -4567,6 +4927,42 @@ test "cc_identity_for_target keeps two-token flags paired and adds Windows CRT f
     assert !win_to_lin.flags.contains("-fms-runtime-lib=dll")
 }
 
+test "cc_identity_for_target strips split -target/--target/-arch selectors while keeping forwarded pairs and same-target intact" {
+    let mac = CcIdentity {
+        version: "clang",
+        target: "arm64-apple-darwin",
+        flags: [
+            "-O3",
+            "-target", "arm64-apple-darwin",
+            "--target", "arm64-apple-darwin",
+            "-arch", "arm64",
+            "-target-arch-variant", "arm64e",
+            "-darwin-target-variant", "arm64-apple-ios17.0-macabi",
+            "-darwin-target-variant-triple", "arm64-apple-ios17.0-macabi",
+            "-Xarch_arm64", "-O2",
+            "-Xlinker", "-target",
+        ],
+    }
+    // Same-target identity keeps its flags verbatim.
+    let same = cc_identity_for_target(mac, blood.drive_core.MACOS_ARM64)
+    assert cc_flags_eq(same.flags, mac.flags)
+
+    // Retargeting to Linux x86_64 drops every split target/arch selector and its operand,
+    // leaving only -O3 and the forwarded -Xlinker -target pair.
+    let to_lin = cc_identity_for_target(mac, blood.drive_core.LINUX_X64)
+    assert to_lin.target == "x86_64-unknown-linux-gnu"
+    assert cc_flags_eq(to_lin.flags, ["-O3", "-Xlinker", "-target"])
+
+    // Dangling trailing split target/arch flags drop cleanly without swallowing appended Windows flags.
+    for trail in ["-target", "--target", "-arch"] {
+        let d = CcIdentity { version: "clang", target: "arm64-apple-darwin", flags: ["-O2", trail.clone()] }
+        assert cc_flags_eq(cc_identity_for_target(d, blood.drive_core.LINUX_X64).flags, ["-O2"])
+        let dw = cc_identity_for_target(d, blood.drive_core.WINDOWS_X64)
+        assert dw.flags.contains("-O2") && !dw.flags.contains("-target") && !dw.flags.contains("--target") && !dw.flags.contains("-arch")
+        for wf in WINDOWS_NATIVE_FORWARD_FLAGS { assert cc_test_count_flag(dw.flags, wf) == 1u64 }
+    }
+}
+
 test "cc_pgo_snapshot_whole rejects symlinks and trailing bytes past chunk boundary" {
     provide { std.os.Libc } {
         let dir = blood.drive_core.scratch_work_dir("emit-cc-pgo-el10")?
@@ -4896,7 +5292,7 @@ test "cc_is_profile requires every flag in EMIT_CC_PROFILE_FLAGS regardless of o
 }
 
 test "emit_shard_spec_with_leaves and _with_consts are order-independent, last-write-wins, and domain-separated" {
-    let base = ShardSpec { kind: ShardKind.FnShard { bucket: 1u8 }, spec_digest: blood.Hash { a: 7u64, b: 0u64, c: 0u64, d: 0u64 }, members: [] }
+    let base = ShardSpec { kind: ShardKind.FnShard { bucket: ShardBucket.body(1u8) }, spec_digest: blood.Hash { a: 7u64, b: 0u64, c: 0u64, d: 0u64 }, members: [] }
     let h1 = blood.Hash { a: 1u64, b: 0u64, c: 0u64, d: 0u64 }
     let h2 = blood.Hash { a: 2u64, b: 0u64, c: 0u64, d: 0u64 }
     let h3 = blood.Hash { a: 3u64, b: 0u64, c: 0u64, d: 0u64 }
@@ -4959,7 +5355,7 @@ test "emit_receipt_spec_one matches chained emit_shard_spec_with helpers and pre
     let m1 = blood.query.CloseNode.Inst { memo: h1 }
     let m2 = blood.query.CloseNode.Inst { memo: h2 }
     let want_members: Vec<blood.query.CloseNode> = [m1, m2]
-    let spec = ShardSpec { kind: ShardKind.FnShard { bucket: 5u8 }, spec_digest: base, members: want_members.clone() }
+    let spec = ShardSpec { kind: ShardKind.FnShard { bucket: ShardBucket.body(5u8) }, spec_digest: base, members: want_members.clone() }
     let uid1 = blood.link.unit_id_content(h1)
     let uid2 = blood.link.unit_id_content(h2)
     let uid3 = blood.link.unit_id_content(h3)
@@ -4987,16 +5383,16 @@ test "emit_receipt_spec_one matches chained emit_shard_spec_with helpers and pre
     let const_digs: Vec<(str, blood.Hash)> = [(c_a, h1), (c_b, h2)]
     let clean: Vec<(blood.link.UnitId, u64)> = [(uid1, 3u64)]
     let ns: Vec<(blood.link.UnitId, u64)> = [(uid2, 1u64)]
-    let digests_by_bucket = Map.new<u8, Vec<(str, blood.Hash)>>()
-    digests_by_bucket.insert(5u8, leaf_digs.clone())
-    let private_by_bucket = Map.new<u8, Vec<ShardPrivateUnit>>()
-    private_by_bucket.insert(5u8, priv_units.clone())
-    let const_digests_by_bucket = Map.new<u8, Vec<(str, blood.Hash)>>()
-    const_digests_by_bucket.insert(5u8, const_digs.clone())
-    let buf_clean_by_bucket = Map.new<u8, Vec<(blood.link.UnitId, u64)>>()
-    buf_clean_by_bucket.insert(5u8, clean.clone())
-    let buf_ns_by_bucket = Map.new<u8, Vec<(blood.link.UnitId, u64)>>()
-    buf_ns_by_bucket.insert(5u8, ns.clone())
+    let digests_by_bucket = Map.new<ShardBucket, Vec<(str, blood.Hash)>>()
+    digests_by_bucket.insert(ShardBucket.body(5u8), leaf_digs.clone())
+    let private_by_bucket = Map.new<ShardBucket, Vec<ShardPrivateUnit>>()
+    private_by_bucket.insert(ShardBucket.body(5u8), priv_units.clone())
+    let const_digests_by_bucket = Map.new<ShardBucket, Vec<(str, blood.Hash)>>()
+    const_digests_by_bucket.insert(ShardBucket.body(5u8), const_digs.clone())
+    let buf_clean_by_bucket = Map.new<ShardBucket, Vec<(blood.link.UnitId, u64)>>()
+    buf_clean_by_bucket.insert(ShardBucket.body(5u8), clean.clone())
+    let buf_ns_by_bucket = Map.new<ShardBucket, Vec<(blood.link.UnitId, u64)>>()
+    buf_ns_by_bucket.insert(ShardBucket.body(5u8), ns.clone())
     let rlp = ReleaseLeafPlan {
         digests_by_bucket,
         private_by_bucket,
@@ -7162,4 +7558,79 @@ test "b2685: emit_cc_flags_for_cpu includes -Werror=frame-larger-than and stderr
     assert win.contains("-Werror=frame-larger-than")
     let wasm = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Release, "wasm32-wasip1", "", blood.drive_core.LtoMode.Off)
     assert wasm.contains("-Werror=frame-larger-than")
+}
+
+/// Issue #1308: `emit_ir_with_size_attr` strips large-switch call-site `alwaysinline` on `-Os`/`-Oz`
+/// (preserving `define ... alwaysinline` and `@__blood_sso_pack`), and real `clang` inlines
+/// switch-arm helpers at `-O3` while keeping both plain and `inlinehint` helpers out of line at `-Os`/`-Oz`.
+test "issue 1308: emit_ir_with_size_attr strips switch-arm call alwaysinline and clang honors -O3 vs -Os/-Oz" {
+    let sample = "define internal fastcc i64 @user_always(i64 %x) alwaysinline #0 {\n  ret i64 %x\n}\n"
+    sample.push("define i64 @caller(ptr %p, i64 %k) #0 {\n")
+    sample.push("  %a = call fastcc i64 @small_fn(ptr %p, i64 %k) alwaysinline\n")
+    sample.push("  %b = call fastcc i64 @small_fn(ptr %p, i64 %k) alwaysinline, !dbg !7\n")
+    sample.push("  %s = call fastcc { ptr, i64, i64 } @__blood_sso_pack(ptr %p, i64 %k, i64 0) alwaysinline\n")
+    sample.push("  ret i64 %a\n}\nattributes #0 = { nounwind }\n")
+    assert emit_ir_with_size_attr(sample, 3i32) == sample
+    let patched_os = emit_ir_with_size_attr(sample, LIBLLVM_LEVEL_OS)
+    assert patched_os.contains("define internal fastcc i64 @user_always(i64 %x) alwaysinline #0")
+    assert patched_os.contains("call fastcc i64 @small_fn(ptr %p, i64 %k)\n")
+    assert patched_os.contains("call fastcc i64 @small_fn(ptr %p, i64 %k), !dbg !7\n")
+    assert patched_os.contains("@__blood_sso_pack(ptr %p, i64 %k, i64 0) alwaysinline\n")
+    assert patched_os.contains("attributes #0 = { optsize nounwind }")
+    assert emit_ir_with_size_attr(patched_os, LIBLLVM_LEVEL_OS) == patched_os
+
+    provide { std.os.Libc } {
+        let dir = std.os.temp_dir("/tmp", "emit-cc-1308")?
+        defer { std.os.remove_all(dir) ?? () }
+        let cc_path = blood.drive_core.cc_program()
+        let rel_cc = probe_cc(cc_path, blood.drive_core.EmitPurpose.Release)?
+        let ir = libllvm_issue_1308_ir(rel_cc.target)
+
+        // -O3: both read_small and read_hint inline across all 100 switch arms.
+        let o3_ll = "$dir/sw100_o3.ll"
+        let o3_s = "$dir/sw100_o3.s"
+        let o3_bytes = std.bytes.of_str(ir)
+        std.os.replace_file(o3_ll, o3_bytes.view_of(), std.os.Durability.RenameOnly)?
+        let cmd = std.sys.command(cc_path)
+        cmd.env = Option.Some(native_cc_env())
+        std.sys.arg(mut cmd, "-S")
+        for f in rel_cc.flags {
+            if f == "-flto=thin" || f == "-flto=full" { continue }
+            std.sys.arg(mut cmd, f)
+        }
+        std.sys.arg(mut cmd, "-o"); std.sys.arg(mut cmd, o3_s); std.sys.arg(mut cmd, "--"); std.sys.arg(mut cmd, o3_ll)
+        let r = provide { std.sys.SystemProcess } { std.sys.Process.run_status(cmd)? }
+        assert blood.drive_core.exit_code(r.status) == 0u32
+        let o3_buf = std.bytes.Bytes.new()
+        std.os.read_file(o3_s, mut o3_buf)?
+        let asm_o3 = std.bytes.to_str(o3_buf.view_of())?
+        assert !libllvm_asm_defines_sym(asm_o3, "issue1308_read_small")
+        assert !libllvm_asm_defines_sym(asm_o3, "issue1308_read_hint")
+        assert libllvm_asm_defines_sym(asm_o3, "issue1308_never_fn")
+        assert libllvm_asm_defines_sym(asm_o3, "issue1308_cold_fn")
+
+        // -Os and -Oz: emit_ir_with_size_attr strips call-site alwaysinline and stamps optsize/minsize,
+        // keeping both plain read_small and inlinehint read_hint out of line.
+        for (tag, opt, lv) in [("os", blood.drive_core.OptLevel.Os, LIBLLVM_LEVEL_OS), ("oz", blood.drive_core.OptLevel.Oz, LIBLLVM_LEVEL_OZ)] {
+            let sz_ll = "$dir/sw100_$tag.ll"
+            let sz_s = "$dir/sw100_$tag.s"
+            let sz_bytes = std.bytes.of_str(emit_ir_with_size_attr(ir, lv))
+            std.os.replace_file(sz_ll, sz_bytes.view_of(), std.os.Durability.RenameOnly)?
+            let sz_cmd = std.sys.command(cc_path)
+            sz_cmd.env = Option.Some(native_cc_env())
+            std.sys.arg(mut sz_cmd, "-S")
+            for f in emit_cc_flags_with_opt(rel_cc.flags, Option.Some(opt)) {
+                if f == "-flto=thin" || f == "-flto=full" { continue }
+                std.sys.arg(mut sz_cmd, f)
+            }
+            std.sys.arg(mut sz_cmd, "-o"); std.sys.arg(mut sz_cmd, sz_s); std.sys.arg(mut sz_cmd, "--"); std.sys.arg(mut sz_cmd, sz_ll)
+            let sr = provide { std.sys.SystemProcess } { std.sys.Process.run_status(sz_cmd)? }
+            assert blood.drive_core.exit_code(sr.status) == 0u32
+            let sz_buf = std.bytes.Bytes.new()
+            std.os.read_file(sz_s, mut sz_buf)?
+            let asm_sz = std.bytes.to_str(sz_buf.view_of())?
+            assert libllvm_asm_defines_sym(asm_sz, "issue1308_read_small")
+            assert libllvm_asm_defines_sym(asm_sz, "issue1308_read_hint")
+        }
+    }
 }

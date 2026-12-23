@@ -3053,3 +3053,125 @@ test "push_path_styled percent-encodes ESC, BEL, C1 and URI-unsafe bytes in OSC-
         assert b >= 0x21u8 && b <= 0x7Eu8
     }
 }
+
+test "hyperlink_value allowlist and -q with --stats/--json summary behavior" {
+    assert HELP_TEXT.contains("  -q, --quiet                 Suppress match/path output; exit 0 on first match (--stats/--json\n                              scan all and print summary unless -m 0 or zero total patterns from\n                              -f without -v; --files --stats still scans and prints no summary)\n")
+    assert hyperlink_value("none")? is HyperlinkFormat.None
+    for fmt in ["default", "file", "grep+", "kitty", "vscode", "vscode-insiders", "file://localhost/tmp", "file://"] {
+        assert hyperlink_value(fmt)? is HyperlinkFormat.Default
+    }
+    for bad in ["", "unknown", "always", "vscode://file/{path}:{line}", "http://example.com"] {
+        let bad_ok: bool = try {
+            let _fmt: HyperlinkFormat = hyperlink_value(bad)?
+            false
+        } catch {
+            Fault.Usage { .. } => true,
+            other => fail other,
+        }
+        assert bad_ok
+    }
+    provide { walk.DarwinBulkSys, std.sys.SystemFs, FakePipe, std.os.Libc, std.tasks.Tasks.Deterministic } {
+        let root: str = std.os.temp_dir("/tmp", "b2_bgrep_quiet_sum")?
+        defer t_cleanup(root)
+        std.sys.Fs.write(t_host_join(root, "a.txt"), std.bytes.of_str("needle one\nneedle two\n"))?
+        std.sys.Fs.write(t_host_join(root, "b.txt"), std.bytes.of_str("plain\n"))?
+        std.sys.Fs.make_dir_all(t_host_join(root, "sub"))?
+        std.sys.Fs.write(t_host_join(t_host_join(root, "sub"), "c.txt"), std.bytes.of_str("needle three\n"))?
+
+        let o_q: Options = argv_opts(["--no-ignore", "--sort=path", "-q", "needle"])?
+        let (mq, eq, tq, out_q) = run_par_dir(root, o_q, false, 1)?
+        // stop_on_match() skips sorting and 2 of 3 files match, so stopping on first match searches at most 2 files.
+        assert mq && !eq && out_q == "" && tq.matched_files == 1 && tq.searches <= 2
+        let o_q2: Options = argv_opts(["--no-ignore", "-q", "needle"])?
+        let (mq2, eq2, _, out_q2) = run_par_dir(root, o_q2, false, 2)?
+        assert mq2 && !eq2 && out_q2 == ""
+        let s_q: std.bytes.Bytes = std.bytes.Bytes.new()
+        push_run_summary(mut s_q, o_q, tq, 1000u64)
+        assert s_q.len() == 0
+
+        let o_qs: Options = argv_opts(["--no-ignore", "--sort=path", "-q", "--stats", "needle"])?
+        let (mqs, eqs, tqs, out_qs) = run_par_dir(root, o_qs, false, 1)?
+        assert mqs && !eqs && out_qs == "" && tqs.searches == 3 && tqs.matched_files == 2 && tqs.lines == 3 && tqs.matches == 3
+        let o_qs2: Options = argv_opts(["--no-ignore", "-q", "--stats", "needle"])?
+        let (mqp, eqp, tqp, out_qp) = run_par_dir(root, o_qs2, false, 2)?
+        assert mqp && !eqp && out_qp == "" && tqp.searches == 3 && tqp.matched_files == 2 && tqp.lines == 3 && tqp.matches == 3
+        let s_stats: std.bytes.Bytes = std.bytes.Bytes.new()
+        push_run_summary(mut s_stats, o_qs, tqs, 1000u64)
+        let stats_txt: str = std.text.from_utf8_lossy(s_stats.view_of())
+        assert stats_txt.contains("2 files contained matches")
+        assert stats_txt.contains("3 files searched")
+        assert stats_txt.contains("3 matched lines")
+        assert stats_txt.contains("3 matches")
+
+        let o_qj: Options = argv_opts(["--no-ignore", "--sort=path", "-q", "--json", "needle"])?
+        let (mqj1, eqj1, tqj, out_qj1) = run_par_dir(root, o_qj, false, 1)?
+        assert mqj1 && !eqj1 && out_qj1 == "" && tqj.searches == 3 && tqj.matched_files == 2 && tqj.lines == 3 && tqj.matches == 3
+        let o_qj2: Options = argv_opts(["--no-ignore", "-q", "--json", "needle"])?
+        let (mqj2, eqj2, tqj2, out_qj2) = run_par_dir(root, o_qj2, false, 2)?
+        assert mqj2 && !eqj2 && out_qj2 == "" && tqj2.searches == 3 && tqj2.matched_files == 2 && tqj2.lines == 3 && tqj2.matches == 3
+        let s_json: std.bytes.Bytes = std.bytes.Bytes.new()
+        push_run_summary(mut s_json, o_qj, tqj, 1000u64)
+        let json_txt: str = std.text.from_utf8_lossy(s_json.view_of())
+        assert json_txt.contains("\"type\":\"summary\"")
+        assert json_txt.contains("\"searches\":3")
+        assert json_txt.contains("\"searches_with_match\":2")
+        assert json_txt.contains("\"matched_lines\":3")
+        assert json_txt.contains("\"matches\":3")
+
+        let o_qfs: Options = argv_opts(["--no-ignore", "-q", "--files", "--stats", root.clone()])?
+        assert !o_qfs.stop_on_match()
+        let (mqfs, eqfs, _, out_qfs) = run_par_dir(root, o_qfs, false, 1)?
+        assert mqfs && !eqfs && out_qfs == ""
+        let s_qfs: std.bytes.Bytes = std.bytes.Bytes.new()
+        push_run_summary(mut s_qfs, o_qfs, Totals {}, 1000u64)
+        assert s_qfs.len() == 0
+    }
+}
+
+test "multiline --crlf zero-span fallback terminators and --vimgrep ANSI clamp match ripgrep" {
+    // 1. Zero-span after-`-m` tail fallback preserves existing LF under --crlf (for --vimgrep,
+    //    -o, --column, -r, and --color always), matching ripgrep 16.0.0, while appending CRLF at EOF
+    //    when the trailing line has no terminator.
+    let lf_data: str = "import a\nimport b\n"
+    let env: OutputEnv = OutputEnv { stdout_tty: false, single_file: true }
+    let o_vim: Options = argv_opts(["-U", "--crlf", "--vimgrep", "-m1", "-A1", r"\Aimport"])?
+    apply_output_defaults(mut o_vim, env)
+    assert whole_out(lf_data, o_vim)? == "a.txt:1:1:import a\r\na.txt:2:import b\n"
+    assert whole_out(lf_data, argv_opts(["-I", "-N", "-U", "--crlf", "-o", "-m1", "-A1", r"\Aimport"])?)? == "import\r\nimport b\n"
+    assert whole_out(lf_data, argv_opts(["-I", "-U", "--crlf", "--column", "-m1", "-A1", r"\Aimport"])?)? == "1:1:import a\r\n2:import b\n"
+    assert whole_out_color(lf_data, argv_opts(["-I", "-N", "-U", "--crlf", "--color", "always", "-m1", "-A1", r"\Aimport"])?, true)? == "\x1b[0m\x1b[1m\x1b[31mimport\x1b[0m a\r\nimport b\n"
+    assert whole_out(lf_data, argv_opts(["-I", "-N", "-U", "--crlf", "-r", "X", "-m1", "-A1", r"\Aimport"])?)? == "X a\r\nimport b\n"
+
+    let no_nl: str = "import a\nimport b"
+    assert whole_out(no_nl, o_vim)? == "a.txt:1:1:import a\r\na.txt:2:import b\r\n"
+    assert whole_out(no_nl, argv_opts(["-I", "-N", "-U", "--crlf", "-o", "-m1", "-A1", r"\Aimport"])?)? == "import\r\nimport b\r\n"
+    assert whole_out(no_nl, argv_opts(["-I", "-N", "-U", "--crlf", "-r", "X", "-m1", "-A1", r"\Aimport"])?)? == "X a\r\nimport b\r\n"
+    assert whole_out("import a\r\nimport b\r\n", argv_opts(["-I", "-N", "-U", "--crlf", "-r", "X", "-m1", "-A1", r"\Aimport"])?)? == "X a\r\nimport b\r\n"
+
+    // When the tail line has a real submatch, both -o and --vimgrep still emit CRLF;
+    // when a single block spans an empty middle line, every line in the block emits CRLF.
+    assert whole_out(lf_data, argv_opts(["-I", "-N", "-U", "--crlf", "-o", "-m1", "-A1", r"\Aimport|import b"])?)? == "import\r\nimport b\r\n"
+    assert whole_out(lf_data, argv_opts(["-I", "-N", "-U", "--crlf", "-r", "X", "-m1", "-A1", r"\Aimport|import b"])?)? == "X a\r\nX\r\n"
+    assert whole_out("a\n\nc\n", argv_opts(["-I", "-U", "--crlf", "--column", r"a\n\nc"])?)? == "1:1:a\r\n2:1:\r\n3:1:c\r\n"
+    assert whole_out("a\nb\n", argv_opts(["-I", "-U", "--crlf", "--column", "-v", "z"])?)? == "1:a\n2:b\n"
+
+    // 2. --vimgrep --crlf --color always clamps rel_hi to crlf_text_end so spans crossing CR
+    //    keep their ANSI highlight, while matches starting at CR or LF stay unhighlighted with
+    //    their 1-based column preserved.
+    let crlf_data: str = "foo\r\nbar\r\n"
+    let o_vcol: Options = argv_opts(["-I", "-U", "--crlf", "--vimgrep", "--color", "always", r"foo\s+bar"])?
+    apply_output_defaults(mut o_vcol, env)
+    assert whole_out_color(crlf_data, o_vcol, true)? == "\x1b[0m\x1b[32m1\x1b[0m:\x1b[0m1\x1b[0m:\x1b[0m\x1b[1m\x1b[31mfoo\x1b[0m\r\n"
+    let o_vcol2: Options = argv_opts(["-I", "-U", "--crlf", "--vimgrep", "--color", "always", r"foo\r\nbar"])?
+    apply_output_defaults(mut o_vcol2, env)
+    assert whole_out_color(crlf_data, o_vcol2, true)? == "\x1b[0m\x1b[32m1\x1b[0m:\x1b[0m1\x1b[0m:\x1b[0m\x1b[1m\x1b[31mfoo\x1b[0m\r\n"
+    let o_vpart: Options = argv_opts(["-I", "-U", "--crlf", "--vimgrep", "--color", "always", r"o\r\nb"])?
+    apply_output_defaults(mut o_vpart, env)
+    assert whole_out_color(crlf_data, o_vpart, true)? == "\x1b[0m\x1b[32m1\x1b[0m:\x1b[0m3\x1b[0m:fo\x1b[0m\x1b[1m\x1b[31mo\x1b[0m\r\n"
+    let o_vcr: Options = argv_opts(["-I", "-U", "--crlf", "--vimgrep", "--color", "always", r"\r\n"])?
+    apply_output_defaults(mut o_vcr, env)
+    assert whole_out_color(crlf_data, o_vcr, true)? == "\x1b[0m\x1b[32m1\x1b[0m:\x1b[0m4\x1b[0m:foo\r\n\x1b[0m\x1b[32m2\x1b[0m:\x1b[0m4\x1b[0m:bar\r\n"
+    let o_vlf: Options = argv_opts(["-I", "-U", "--crlf", "--vimgrep", "--color", "always", r"\n"])?
+    apply_output_defaults(mut o_vlf, env)
+    assert whole_out_color(crlf_data, o_vlf, true)? == "\x1b[0m\x1b[32m1\x1b[0m:\x1b[0m5\x1b[0m:foo\r\n\x1b[0m\x1b[32m2\x1b[0m:\x1b[0m5\x1b[0m:bar\r\n"
+}

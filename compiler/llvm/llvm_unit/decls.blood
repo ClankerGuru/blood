@@ -178,7 +178,7 @@ priv const BASE_DECL_UADD_OVF_I64: str = "${DECL_UADD_OVF_I64}\n"
 priv const BASE_DECL_UMUL_OVF_I64: str = "${DECL_UMUL_OVF_I64}\n"
 
 /// Every unit's C and intrinsic declarations, sorted by text: C functions derived at compile time
-/// from [[C_RT_SIGS]] / `C_RT_SIGS_B32` (via [[runtime_declaration_for]]) and intrinsics from the
+/// from [[C_RT_SIGS]] / [[runtime_declaration_for]] and intrinsics from the
 /// `DECL_*` constants in `llvm_rt_sigs.blood`.
 /// Pre-baked `const` lines avoid const-array retains and 23 per-unit string allocations.
 pub fn base_unit_c_decls_for(target: LlvmTarget) -> Vec<EmitRow> {
@@ -220,6 +220,7 @@ priv fn op_may_add_c_decl(op: BirOp) -> bool {
         BirOp.Binary { op: bin, .. } => bin is BirBinOp.IntAddChecked || bin is BirBinOp.IntSubChecked || bin is BirBinOp.IntMulChecked || bin is BirBinOp.RotateLeft || bin is BirBinOp.RotateRight || bin is BirBinOp.Clmul
         BirOp.Unary { op: un, .. } => un is BirUnaryOp.TrailingZeros || un is BirUnaryOp.LeadingZeros || un is BirUnaryOp.PopCount || un is BirUnaryOp.SwapBytes || un is BirUnaryOp.IntNegChecked
         BirOp.LaneBinary { .. } | BirOp.LaneOp { .. } | BirOp.CryptoSha256Blocks { .. } | BirOp.Crc32Ieee { .. } | BirOp.CryptoAesCtrXor { .. } | BirOp.CryptoGhashBlocks { .. } | BirOp.CryptoSha512Blocks { .. } | BirOp.CryptoSha1Blocks { .. } | BirOp.RtSliceFromParts { .. } | BirOp.RtBufFromParts { .. } | BirOp.RtMemcmp { .. } | BirOp.RtStrFromParts { .. } | BirOp.VolatileZero { .. } | BirOp.LoadLe { .. } | BirOp.StoreLe { .. } | BirOp.MathUnary { .. } | BirOp.CarryArith { .. } | BirOp.CCall { .. } | BirOp.TestCheck { .. } => true
+        BirOp.MakeStruct { .. } | BirOp.StorePlace { .. } => true
         BirOp.MakeStackFn { captures, .. } => captures.len() > 0
         BirOp.Cast { kind, .. } => kind is BirCastKind.FloatToIntSatSigned || kind is BirCastKind.FloatToIntSatUnsigned
         _ => false

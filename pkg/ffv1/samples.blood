@@ -6,13 +6,18 @@ priv struct Prediction {
     context: i32
 }
 
-/// Check one rectangle before indexing into its parent plane.
-priv fn check_plane(q: Quant, states: [u8], area: Region, length: u64) fails { Error } {
+/// Check quantization table dimensions and one rectangle before indexing into its parent plane.
+priv fn check_plane_bounds(q: Quant, area: Region, length: u64) fails { Error } {
     if q.values.len() != TABLE_SIZE || q.contexts == 0 || q.contexts > MAX_CONTEXTS { fail .Malformed }
-    if states.len() != q.contexts * STATE_SIZE { fail .Malformed }
     if area.width == 0 || area.height == 0 || area.width > area.stride { fail .Malformed }
     if area.start > length || area.width > length - area.start { fail .Malformed }
     if area.height - 1 > (length - area.start - area.width) / area.stride { fail .Malformed }
+}
+
+/// Check quantization table, range-coder state buffer length, and one plane rectangle.
+priv fn check_plane(q: Quant, states: [u8], area: Region, length: u64) fails { Error } {
+    check_plane_bounds(q, area, length)?
+    if states.len() != q.contexts * STATE_SIZE { fail .Malformed }
 }
 
 /// Table entries for the final two gradients can all be zero. Check once
@@ -45,6 +50,21 @@ priv fn median(a: i32, b: i32, c: i32) -> i32 {
     let low = std.num.min<i32>(a, b)
     let high = std.num.max<i32>(a, b)
     if c < low { low } else if c > high { high } else { c }
+}
+
+/// Median prediction value alone, without context lookup (RFC 9043 §3.1).
+@inline(always)
+priv fn predict_value(pixels: [u8], area: Region, x: u64, y: u64, at: u64, previous: i32) -> i32 {
+    let top = 0i32
+    let diagonal = 0i32
+    if y != 0 {
+        let above = at - area.stride
+        top = pixels[above].to_i32()
+        if x != 0 { diagonal = pixels[above - 1].to_i32() }
+        else if y > 1 { diagonal = pixels[above - area.stride].to_i32() }
+    }
+    let left = if x == 0 { top } else { previous }
+    median(left, top, left + top - diagonal)
 }
 
 /// The left border repeats the first column one row down. The top two
@@ -106,7 +126,7 @@ priv fn read_row_interior(
             + tables[512 + ((top - upper_right) & 255).to_u64()]
         let base = std.i32.unsigned_abs(context).to_u64() * STATE_SIZE
         let at = stride + x
-        if read_bit_slice(mut low, mut span, mut pos, data, mut states[base])? != 0 {
+        if read_bit_br(mut low, mut span, mut pos, data, mut states[base])? != 0 {
             if states[base] == ZERO_RUN_STATE && span >= ZERO_RUN_MIN_SPAN
                 && x + ZERO_RUN_LENGTH < width
                 && uniform_above(band, x)
@@ -434,6 +454,40 @@ priv fn write_plane(mut w: RangeWriter, q: Quant, mut states: [u8], area: Region
             let residual = signed.to_i8().to_i32()
             write_symbol(mut w, mut states[base..base + STATE_SIZE], .Signed, residual)
             x += 1
+        }
+    }
+}
+
+/// Decode one plane using a custom 512-byte range-coder transition table (`coder_type == 2`).
+@inline(never)
+priv fn read_plane_tab(
+    mut r: RangeReader, data: [u8], tab: [u8], q: Quant, mut states: [u8], area: Region, mut pixels: [u8],
+) fails { Error } {
+    check_plane(q, states, area, pixels.len())?
+    if tab.len() != 512 { fail .InvalidBuffer }
+    let tables = q.values.view_of()
+    let extended = uses_five_gradients(tables)
+    for y in 0..area.height {
+        let row = area.start + y * area.stride
+        let previous = 0i32
+        for x in 0..area.width {
+            let at = row + x
+            let p = predict(pixels, area, tables, x, y, at, previous, extended)
+            let idx = std.i32.unsigned_abs(p.context).to_u64()
+            if idx >= q.contexts { fail .Malformed }
+            let base = idx * STATE_SIZE
+            if read_bit_tab(mut r, data, tab, mut states[base])? != 0 {
+                let sample = p.value.to_u8()
+                pixels[at] = sample
+                previous = p.value
+                continue
+            }
+            let residual = read_nonzero_tab(mut r, data, tab, mut states[base..base + STATE_SIZE], .Signed, 7)?
+            if residual < -128 || residual > 127 { fail .Malformed }
+            let delta = if p.context < 0 { -residual } else { residual }
+            let sample = (p.value + delta).to_u8()
+            pixels[at] = sample
+            previous = sample.to_i32()
         }
     }
 }
