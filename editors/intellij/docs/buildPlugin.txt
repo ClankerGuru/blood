@@ -1,9 +1,14 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.8.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
 > Task :checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :initializeIntellijPlatformPlugin
 > Task :patchPluginXml
 > Task :processResources
 > Task :generateManifest
+
 > Task :buildCore
+ok: built intellij_core -> /Users/slop/Work/blood/editors/intellij/build/core/libblood_intellij.dylib
+
 > Task :processTestResources
 > Task :compileKotlin
 > Task :compileJava NO-SOURCE
@@ -22,5 +27,7 @@
 > Task :testClasses
 > Task :instrumentTestCode SKIPPED
 > Task :test
-BUILD SUCCESSFUL in 21s
+
+BUILD SUCCESSFUL in 29s
 14 actionable tasks: 14 executed
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.8.1/userguide/configuration_cache_enabling.html

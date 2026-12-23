@@ -46,6 +46,38 @@ pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
     s.surface.copy_runs(mut out[0u64..len])
 }
 
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
 @export("read_surface_clips")
 pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
     let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }

@@ -1,0 +1,17 @@
+/// Names the files behind a view's images. An app uploads its images to its window, which a preview
+/// does not have, so the view's package says which files stand for them:
+/// `pub fn preview_images() -> Vec<str>`, where the first is `ui.ImageId { raw: 1 }`. The plugin copies
+/// this file beside a view that has that function, in the view's own namespace.
+namespace preview
+
+/// Writes the paths, one per line, into `out` when they fit and returns their size.
+@export("read_surface_pictures")
+pub fn read_surface_pictures(mut out: [u8]) -> u32 {
+    let list: str = ""
+    for path in preview_images() { list = "${list}${path}\n" }
+    let bytes = std.bytes.of_str(list)
+    if bytes.len() <= out.len() {
+        for i in 0..bytes.len() { out[i] = bytes[i] }
+    }
+    bytes.len().to_u32()
+}

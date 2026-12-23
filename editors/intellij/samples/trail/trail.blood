@@ -1,0 +1,55 @@
+/// One trail: its photo, facts with icons, and its height along the way.
+namespace trail
+
+@derive(Copy)
+enum Msg { Save }
+
+struct Model { saved: bool = false }
+
+/// The files behind this view's images when it is previewed. An app uploads them to its window.
+pub fn preview_images() -> Vec<str> { ["pictures/lake.png"] }
+
+const PHOTO: ui.ImageId = ui.ImageId { raw: 1 }
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let blue = ui.Color.srgb(90, 160, 240, 1.0)
+    let red = ui.Color.srgb(240, 90, 90, 1.0)
+    let heading = v.style(ui.Style { font: ui.Font { scale: 1.5 } })
+    v.col("trail", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(16.0) }), gap: 12.0 }) { v =>
+        v.image("photo", ui.Size { w: 360.0, h: 160.0 }, PHOTO)
+        v.row("title", ui.Box { h: .Hug, gap: 8.0 }) { v =>
+            v.icon("heart", if s.saved { "heart.fill" } else { "heart" }, ui.Size { w: 24.0, h: 24.0 }, ui.IconSpec { weight: 2, tint: .Color { color: red } })
+            v.text("name", "Lake trail", heading)
+        }
+        v.row("facts", ui.Box { h: .Hug, gap: 12.0 }) { v =>
+            v.icon("walk", "figure.walk", ui.Size { w: 24.0, h: 24.0 }, ui.IconSpec { tint: .Color { color: blue } })
+            v.icon("weather", "cloud.sun.fill", ui.Size { w: 28.0, h: 24.0 }, ui.IconSpec { tint: .Native { alpha: 1.0 } })
+            v.icon("camp", "🏕️", ui.Size { w: 24.0, h: 24.0 }, ui.IconSpec { kind: .Emoji, tint: .Native { alpha: 1.0 } })
+            v.icon("map", "folder", ui.Size { w: 24.0, h: 24.0 }, ui.IconSpec { kind: .File, tint: .Native { alpha: 1.0 } })
+            v.label("12 km, 640 m up")
+        }
+        v.canvas_static("profile", ui.Size { w: 360.0, h: 110.0 }) { mut c => profile(mut c) }
+        ui.kit.switch(mut v, "save", "Saved", s.saved, Msg.Save, .Dark)
+    }
+}
+
+priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// The height along the trail, its average, the part already walked and how far that is.
+priv fn profile(mut c: ui.canvas.Ctx) {
+    let gold = ui.Color.srgb(232, 184, 64, 1.0)
+    let green = ui.Color.srgb(96, 200, 130, 1.0)
+    let grey = ui.Color.srgb(130, 130, 140, 1.0)
+    c.line(at(0.0, 100.0), at(260.0, 100.0), ui.canvas.StrokeStyle { width: 1.0, ink: grey })
+    c.line(at(0.0, 58.0), at(260.0, 58.0), ui.canvas.StrokeStyle { width: 1.5, ink: grey, dash_period: 10.0, dash_duty: 0.6, caps: ui.CAP_DASH })
+    c.quad_bezier(at(4.0, 90.0), at(70.0, -20.0), at(130.0, 60.0), ui.canvas.StrokeStyle { width: 4.0, ink: green, caps: ui.CAP_ROUND, tail_feather_px: 80.0 })
+    c.quad_bezier(at(130.0, 60.0), at(190.0, 140.0), at(256.0, 20.0), ui.canvas.StrokeStyle { width: 4.0, ink: gold, caps: ui.CAP_ROUND })
+    c.tri_solid(at(124.0, 34.0), at(136.0, 34.0), at(130.0, 46.0), green, 0)
+    c.arc(at(312.0, 54.0), 32.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 6.0, ink: ui.Color.srgb(60, 60, 68, 1.0) })
+    c.ring(at(312.0, 54.0), 32.0, -1.5707963, 4.712389, 0.45, ui.canvas.StrokeStyle { width: 6.0, ink: green, caps: ui.CAP_ROUND })
+}
+
+pub fn on(mut s: Model, move change: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match change { Msg.Save => s.saved = !s.saved }
+    cmds
+}

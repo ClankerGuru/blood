@@ -82,7 +82,7 @@ tasks.withType<PrepareSandboxTask>().configureEach {
     // The Blood half of the preview; view.blood is the example standing in for the user's file.
     from("preview") {
         include("*.blood", "package.lock")
-        exclude("view.blood")
+        exclude("view.blood", ".blood")
         into(pluginName.map { "$it/preview" })
     }
 }

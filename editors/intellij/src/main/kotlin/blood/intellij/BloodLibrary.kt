@@ -14,10 +14,12 @@ import java.nio.file.Path
 
 /** A library built by `blood build --emit cdylib`, called through java.lang.foreign. */
 class BloodLibrary(path: Path) {
-    // Never unloaded: Blood leaves an exit hook on each thread that calls it, which runs its code.
+    // Never unloaded. Blood leaves an exit hook on each thread that calls it, which runs its code, and
+    // macOS keeps a library with Objective-C classes, as Blood's ui package has, mapped after dlclose.
     private val symbols = SymbolLookup.libraryLookup(path, Arena.global())
     private val trapped = function("blood_cdylib_last_trap", JAVA_INT)
     private val message = function("blood_last_trap_msg", ADDRESS)
+    private val leave = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("blood_thread_leave"), FunctionDescriptor.ofVoid())
 
     /** The function, or null in a library built without it. */
     fun optional(name: String, result: MemoryLayout, vararg args: MemoryLayout): MethodHandle? =
@@ -25,6 +27,9 @@ class BloodLibrary(path: Path) {
 
     fun function(name: String, result: MemoryLayout, vararg args: MemoryLayout): MethodHandle =
         Linker.nativeLinker().downcallHandle(symbols.findOrThrow(name), FunctionDescriptor.of(result, *args))
+
+    /** Gives back what Blood keeps for this thread. For a library this thread is done with. */
+    fun leave() { leave.invokeWithArguments() }
 
     /** Why this thread's last call trapped, or null. A trap ends that call, not the IDE. */
     fun trap(): String? =

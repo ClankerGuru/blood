@@ -71,8 +71,9 @@ private fun PreviewPanel(preview: Preview) {
             Text(preview.view?.name ?: "Open a Blood view file: one with fn draw(s: Model, mut v: ui.View<Msg>)")
             if (surface != null) Link("Start over", onClick = preview::startOver)
             if (preview.building) CircularProgressIndicator()
-            val undrawn = surface?.frame?.header?.undrawn ?: 0
-            if (undrawn > 0) Text("$undrawn icons, lines or images not drawn", color = colors.info)
+            // Number 0 is no image, which a view may well mean.
+            val missing = surface?.frame?.shapes.orEmpty().filterIsInstance<Picture>().count { it.image != 0 && surface?.picture(it.image) == null }
+            if (missing > 0) Text("$missing images not drawn: preview_images() names no file for them", color = colors.info)
         }
         if (preview.note.isNotEmpty()) Text(preview.note, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = colors.info)
         val problem = preview.error.ifEmpty { surface?.failure.orEmpty() }
@@ -135,7 +136,7 @@ private fun SurfaceCanvas(surface: NativeSurface, onSize: (Float, Float) -> Unit
         // Sizes are points; the canvas scales them to the screen.
         val locales = LocalLocaleList.current
         val measurer = remember(fonts, locales) { TextMeasurer(fonts, locales, Density(1f), LayoutDirection.Ltr) }
-        Canvas(Modifier.fillMaxSize()) { frame?.let { paint(it, measurer) } }
+        Canvas(Modifier.fillMaxSize()) { frame?.let { paint(it, measurer, surface::picture) } }
     }
 }
 

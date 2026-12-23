@@ -45,3 +45,6 @@ pub fn on(mut s: Model, move change: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     }
     cmds
 }
+
+/// The images this sample shows: none.
+pub fn preview_images() -> Vec<str> { [] }

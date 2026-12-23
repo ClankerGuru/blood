@@ -3,6 +3,7 @@ package blood.intellij.demo
 import blood.intellij.Commands
 import blood.intellij.Box
 import blood.intellij.Phase
+import blood.intellij.Icon
 import blood.intellij.Preview
 import blood.intellij.Run
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
@@ -64,7 +65,7 @@ class Demo : ProjectActivity {
             }
             val parts = mapOf<String, suspend (Project) -> Unit>(
                 "colors" to ::colors, "structure" to ::structure, "hover" to ::hover, "goto" to ::goTo,
-                "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage, "state" to ::keptState,
+                "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage, "state" to ::keptState, "pictures" to ::pictures,
             )
             for (part in System.getProperty("blood.demo.parts").split(",")) parts.getValue(part)(project)
         } catch (e: Throwable) {
@@ -193,6 +194,21 @@ class Demo : ProjectActivity {
         save(project, "s.cleanup = 1", "s.cleanup = !s.cleanup")
         waitFor("the repaired view", 240) { preview.error.isEmpty() }
         note("repaired %.1f s after the save".format((System.nanoTime() - broken) / 1e9))
+    }
+
+    // samples/trail: a photo, icons of every kind, and lines, curves, rings and a triangle.
+    private suspend fun pictures(project: Project) {
+        val preview = project.service<Preview>()
+        open(project, "trail.blood")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood Preview")!!.activate(null) }
+        waitFor("the view", 120) { preview.error.isNotEmpty() || preview.surface?.frame != null }
+        delay(1500)
+        fun kinds() = preview.surface?.frame?.shapes.orEmpty().groupingBy { it::class.simpleName }.eachCount()
+        note("pictures: error '${preview.error}', note '${preview.note}', drawn ${kinds()}, photo ${preview.surface?.picture(1)?.width} wide")
+        shot(project, "pictures")
+        press(project, preview, preview.surface!!.frame!!.shapes.filterIsInstance<Run>().first { it.text == "Saved" }.box)
+        note("clicked: ${preview.surface!!.frame!!.shapes.filterIsInstance<Icon>().map { it.name }}")
+        shot(project, "pictures-clicked")
     }
 
     // samples/shop again: what a click changed outlives an edit, until the Model has another shape.

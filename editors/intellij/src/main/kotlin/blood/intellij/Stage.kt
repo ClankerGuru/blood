@@ -21,6 +21,8 @@ class Stage(private val folder: Path, private val ours: Path, private val core: 
     /** What to build, the folders it was copied from, and a remark when that was not the package. */
     data class Plan(
         val entry: String, val sources: List<Path>, val note: String = "", val relock: Boolean,
+        /** The folder of the view's package. */
+        val home: Path,
         /** The file that lets a view keep its state, when its `Model` allows one. */
         val state: Path?,
     )
@@ -62,7 +64,7 @@ class Stage(private val folder: Path, private val ours: Path, private val core: 
         }
         // The versions the project locked, from the nearest lock at or above the package.
         val lock = generateSequence(home) { it.parent }.map { it.resolve("package.lock") }.firstOrNull { it.isRegularFile() }
-        return Plan(entry, packages.keys.toList(), relock = write(files, lock), state = state)
+        return Plan(entry, packages.keys.toList(), relock = write(files, lock), home = home, state = state)
     }
 
     /** Puts the preview's files into the view's package at [beside]; returns the one that keeps state. */
@@ -70,6 +72,9 @@ class Stage(private val folder: Path, private val ours: Path, private val core: 
         fun ours(name: String) = ours.resolve(name).readText().replaceFirst(NAMESPACE, "namespace $namespace")
         files[beside.resolve("native_surface.blood")] = ours.resolve("native_surface.blood").readBytes()
         files[beside.resolve("native_frame.blood")] = ours("frame.blood").toByteArray()
+        if (sources.any { NAMESPACE.find(it)?.groupValues?.get(1) == namespace && PICTURES.containsMatchIn(it) }) {
+            files[beside.resolve("native_pictures.blood")] = ours("pictures.blood").toByteArray()
+        }
         val types = core.stateTypes(namespace, sources) ?: return null
         val state = beside.resolve("native_state.blood")
         files[state] = ours("state.blood").replace(DERIVE, types.joinToString("\n") { DERIVE.replace("Model", it) }).toByteArray()
@@ -83,7 +88,7 @@ class Stage(private val folder: Path, private val ours: Path, private val core: 
             Path.of(view.name) to text.toByteArray(),
         )
         val state = addOurs(files, Path.of(""), "preview", listOf(text))
-        return Plan("preview", listOf(view), note, write(files, ours.resolve("package.lock")), state)
+        return Plan("preview", listOf(view), note, write(files, ours.resolve("package.lock")), view.parent, state)
     }
 
     /** The files under [at], without hidden ones and locks, entering only folders that [enter] allows. */
@@ -114,6 +119,7 @@ class Stage(private val folder: Path, private val ours: Path, private val core: 
 
     private companion object {
         val NAMESPACE = Regex("""(?m)^namespace\s+([\w.]+)""")
+        val PICTURES = Regex("""(?m)^(pub\s+)?fn\s+preview_images\s*\(""")
         const val DERIVE = "@derive impl std.Json for Model;"
         val SKIPPED = setOf("target", "node_modules")
 

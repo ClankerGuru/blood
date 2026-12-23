@@ -103,8 +103,8 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
                 val old = surface
                 val stopped = old?.failure != null
                 val state = old?.takeIf { path == shown }?.save()
-                val new = NativeSurface(built.library, size.first, size.second, state)
-                old?.close()
+                val new = NativeSurface(built.library, built.home, size.first, size.second, state)
+                old?.retire()
                 surface = new
                 note = when {
                     built.note.isNotEmpty() -> built.note
@@ -119,7 +119,7 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
         }
     }
 
-    private class Built(val library: Path, val note: String)
+    private class Built(val library: Path, val home: Path, val note: String)
 
     private fun build(path: Path): Built {
         val core = Core.shipped ?: throw IOException("The Blood core did not load; the preview needs an Apple silicon Mac")
@@ -141,7 +141,7 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
             make()
             note = STATELESS
         }
-        return Built(library, note)
+        return Built(library, plan.home, note)
     }
 
     private fun deleteOthers(library: Path) = Files.list(library.parent).use { files ->
@@ -178,7 +178,7 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
 
     override fun dispose() {
         requests.close()
-        surface?.close()
+        surface?.retire()
     }
 
     private companion object {

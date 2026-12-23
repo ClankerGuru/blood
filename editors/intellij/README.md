@@ -26,9 +26,11 @@ Open the **Blood Preview** tool window and a view file: one with `Model`, `Msg`,
 - A file outside any package, or in one whose path dependencies are missing, is built alone; the window says so.
 - A rebuild goes on from the state the view had: see [a switch still on after an edit](docs/state-kept.png). When the `Model` has another shape it starts again from `Model {}` and [says so](docs/state-reset.png). The link **Start over** does the same at any time, for example to see a changed default.
 - The state travels as JSON. A `Model` that holds a generic type of the project's own, or a library type without a JSON encoding, starts over on each save; the window says so.
-- Boxes, borders, shadows, gradients, clips and text are drawn. Icons, lines, triangles and images are not; the window says how many it left out. Glass is a flat fill, and squircles have plain round corners.
+- Boxes, borders, shadows, gradients, clips, text, lines, curves, arcs, triangles, icons and images are drawn: see [a view with a photo, icons and lines](docs/pictures.png) and [clicked](docs/pictures-clicked.png), from `samples/trail`. Glass is a flat fill, and squircles have plain round corners.
+- SF Symbols and file icons are drawn by macOS itself. A symbol name macOS does not know draws nothing, as in an app.
+- An app uploads its images to its window, which a preview does not have. A view names files for them with `pub fn preview_images() -> Vec<str>`, paths from the package's folder; the first is `ui.ImageId { raw: 1 }`. The window says how many images have no file. External texture slots are not drawn. A `Model` that holds a `ui.ImageId` starts over on each save, since that type has no JSON encoding.
 - The view is always laid out in Blood's dark appearance.
-- The library of an earlier build stays in memory until the IDE quits (about 3 MB for each save), because Blood leaves a thread-exit hook that points into it.
+- Each save frees the old view and the memory Blood kept for it, but the old library itself stays loaded until the IDE quits: macOS keeps a library with Objective-C classes, which Blood's `ui` package has, mapped after `dlclose`. In a test with eight copies of a small view that left about 0.4 MB for each, against 1.5 MB with nothing freed.
 
 How it works: `preview/native_surface.blood` defines the native surface, a view that is laid out and stepped without a window. `preview/frame.blood` exports it, and `blood build --emit cdylib` compiles both into a copy of the view's package. Kotlin loads the library with `java.lang.foreign`, sends it events, reads the frame records and paints them on a Compose canvas. No browser is involved.
 
@@ -54,7 +56,7 @@ The library calls need native access. IntelliJ 2026.3.2 starts with it enabled, 
 | --- | --- |
 | `core/` | Blood: turns the output of check, test and run into a headline and a first error, prepares a manifest for the preview, and finds the types a view's state is made of |
 | `preview/` | Blood: the native surface and its exports; `view.blood` is a sample view |
-| `samples/shop/` | A small workspace to try the preview with |
+| `samples/` | Projects to try the preview with: `shop`, a small workspace, and `trail`, one with a photo, icons and lines |
 | `src/main/` | Kotlin: processes, library calls, Compose and Jewel windows from the IDE's own copy |
 | `src/demo/` | Drives a sandbox IDE and takes the screenshots in `docs/` |
 

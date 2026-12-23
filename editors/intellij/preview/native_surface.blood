@@ -37,6 +37,26 @@ pub fn NativeSurface.copy_runs<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.T
     s.inner.copy_runs(mut out)
 }
 
+/// Copies the frame's triangles into `out` and returns how many were written.
+pub fn NativeSurface.copy_tris<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.TriInst]) -> u32 {
+    s.inner.copy_tris(mut out)
+}
+
+/// Copies the frame's icons into `out` and returns how many were written.
+pub fn NativeSurface.copy_icons<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.IconRun]) -> u32 {
+    s.inner.copy_icons(mut out)
+}
+
+/// Copies the frame's lines and curves into `out` and returns how many were written.
+pub fn NativeSurface.copy_strokes<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.StrokeInst]) -> u32 {
+    s.inner.copy_strokes(mut out)
+}
+
+/// Copies the frame's images into `out` and returns how many were written.
+pub fn NativeSurface.copy_images<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.ImageInst]) -> u32 {
+    s.inner.copy_images(mut out)
+}
+
 /// Copies the frame's clips into `out` and returns how many were written.
 pub fn NativeSurface.copy_clips<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.ClipRect]) -> u32 {
     s.inner.copy_clips(mut out)

@@ -3,14 +3,16 @@ Archive:  build/distributions/blood-intellij-0.1.0.zip
 ---------  ---------- -----   ----
         0  02-01-1980 00:00   blood-intellij/
         0  02-01-1980 00:00   blood-intellij/lib/
-   138295  02-01-1980 00:00   blood-intellij/lib/blood-intellij-0.1.0.jar
+   206206  02-01-1980 00:00   blood-intellij/lib/blood-intellij-0.1.0.jar
         0  02-01-1980 00:00   blood-intellij/native/
-   201156  02-01-1980 00:00   blood-intellij/native/libblood_intellij.dylib
+   234324  02-01-1980 00:00   blood-intellij/native/libblood_intellij.dylib
         0  02-01-1980 00:00   blood-intellij/preview/
-     2303  02-01-1980 00:00   blood-intellij/preview/frame.blood
-     2080  02-01-1980 00:00   blood-intellij/preview/native_surface.blood
-      334  02-01-1980 00:00   blood-intellij/preview/package.blood
+     3776  02-01-1980 00:00   blood-intellij/preview/frame.blood
+     2941  02-01-1980 00:00   blood-intellij/preview/native_surface.blood
+      350  02-01-1980 00:00   blood-intellij/preview/package.blood
      2615  02-01-1980 00:00   blood-intellij/preview/package.lock
+      797  02-01-1980 00:00   blood-intellij/preview/pictures.blood
+     1441  02-01-1980 00:00   blood-intellij/preview/state.blood
         0  02-01-1980 00:00   blood-intellij/textmate/
      1064  02-01-1980 00:00   blood-intellij/textmate/LICENSE
      1394  02-01-1980 00:00   blood-intellij/textmate/README.md
@@ -18,4 +20,4 @@ Archive:  build/distributions/blood-intellij-0.1.0.zip
       511  02-01-1980 00:00   blood-intellij/textmate/language-configuration.json
      1003  02-01-1980 00:00   blood-intellij/textmate/package.json
 ---------                     -------
-   360587                     16 files
+   466254                     18 files
