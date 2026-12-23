@@ -54,14 +54,16 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
     /** The folders the shown view was built from. */
     @Volatile private var sources = emptyList<Path>()
     private var builds = 0
+    /** The file [surface] was built from. */
+    private var shown: Path? = null
 
     init {
         scope.launch(Dispatchers.IO) { for (path in requests) refresh(path) }
         val bus = project.messageBus.connect(this)
         bus.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
             override fun after(events: List<VFileEvent>) {
-                val shown = view ?: return
-                if (events.any { event -> matters(event.path) }) requests.trySend(shown.toNioPath())
+                val file = view ?: return
+                if (events.any { event -> matters(event.path) }) requests.trySend(file.toNioPath())
             }
         })
         bus.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
@@ -84,31 +86,66 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
         requests.trySend(file.toNioPath())
     }
 
+    /** Puts the view back in its first state. Call on the UI thread. */
+    fun startOver() {
+        val old = surface ?: return
+        surface = old.fresh()
+        old.close()
+        note = ""
+    }
+
     private suspend fun refresh(path: Path) {
         withContext(Dispatchers.EDT) { building = true }
         val result = runCatching { build(path) }
         withContext(Dispatchers.EDT) {
             building = false
-            result.mapCatching { NativeSurface(it, size.first, size.second) }.fold(
-                onSuccess = { surface?.close(); surface = it; error = "" },
-                onFailure = { error = it.message ?: it.toString() },
-            )
+            result.mapCatching { built ->
+                val old = surface
+                val stopped = old?.failure != null
+                val state = old?.takeIf { path == shown }?.save()
+                val new = NativeSurface(built.library, size.first, size.second, state)
+                old?.close()
+                surface = new
+                note = when {
+                    built.note.isNotEmpty() -> built.note
+                    old == null || path != shown || new.resumed -> ""
+                    stopped -> "Started over: the view had stopped."
+                    else -> "Started over: the Model changed."
+                }
+                shown = path
+                // Only now: "Start over" opens the library of the view on screen again.
+                deleteOthers(built.library)
+            }.fold(onSuccess = { error = "" }, onFailure = { error = it.message ?: it.toString() })
         }
     }
 
-    private fun build(path: Path): Path {
+    private class Built(val library: Path, val note: String)
+
+    private fun build(path: Path): Built {
         val core = Core.shipped ?: throw IOException("The Blood core did not load; the preview needs an Apple silicon Mac")
         val folder = home.resolve(Integer.toHexString(path.parent.hashCode()))
         val stage = folder.resolve("source")
         val plan = Stage(stage, Toolchain.pluginFolder("preview"), core).prepare(path)
         sources = plan.sources
-        note = plan.note
         if (plan.relock) lock(stage)
         // A new name each time: macOS would hand back the library it already has under an old one.
         val library = folder.resolve("view-${ProcessHandle.current().pid()}-${++builds}.dylib")
-        Files.list(folder).use { files -> files.filter { it.toString().endsWith(".dylib") }.forEach(Files::delete) }
-        blood(stage, "--db", folder.resolve("store").toString(), "build", plan.entry, "--emit", "cdylib", "--dev", "-o", library.toString())
-        return library
+        fun make() = blood(stage, "--db", folder.resolve("store").toString(), "build", plan.entry, "--emit", "cdylib", "--dev", "-o", library.toString())
+        var note = plan.note.ifEmpty { if (plan.state == null) STATELESS else "" }
+        try {
+            make()
+        } catch (e: IOException) {
+            // Not every Model can be written as text. Such a view still draws, from its first state.
+            if (plan.state == null || STATE_REFUSED.none { it in e.message.orEmpty() }) throw e
+            Files.delete(plan.state)
+            make()
+            note = STATELESS
+        }
+        return Built(library, note)
+    }
+
+    private fun deleteOthers(library: Path) = Files.list(library.parent).use { files ->
+        files.filter { it.toString().endsWith(".dylib") && it != library }.forEach(Files::deleteIfExists)
     }
 
     // Packages Blood already has need no network.
@@ -146,6 +183,9 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
 
     private companion object {
         const val BUILD_TIMEOUT = 300_000
+        const val STATELESS = "Starts over on each save: this Model cannot be written as JSON."
+        /** Marks of a refusal that comes from keeping the state, not from the user's code. */
+        val STATE_REFUSED = listOf("native_state.blood", "std.Json", "derive_attr")
         /** A view file draws a model into a `ui.View`. */
         val VIEW = Regex("""\bfn\s+draw\s*\([^)]*\bui\.View<Msg>""")
     }

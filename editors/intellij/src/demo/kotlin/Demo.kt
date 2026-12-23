@@ -64,7 +64,7 @@ class Demo : ProjectActivity {
             }
             val parts = mapOf<String, suspend (Project) -> Unit>(
                 "colors" to ::colors, "structure" to ::structure, "hover" to ::hover, "goto" to ::goTo,
-                "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage,
+                "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage, "state" to ::keptState,
             )
             for (part in System.getProperty("blood.demo.parts").split(",")) parts.getValue(part)(project)
         } catch (e: Throwable) {
@@ -193,6 +193,41 @@ class Demo : ProjectActivity {
         save(project, "s.cleanup = 1", "s.cleanup = !s.cleanup")
         waitFor("the repaired view", 240) { preview.error.isEmpty() }
         note("repaired %.1f s after the save".format((System.nanoTime() - broken) / 1e9))
+    }
+
+    // samples/shop again: what a click changed outlives an edit, until the Model has another shape.
+    private suspend fun keptState(project: Project) {
+        val preview = project.service<Preview>()
+        suspend fun edit(what: String, file: String, from: String, to: String) {
+            val before = preview.surface
+            val old = preview.error
+            open(project, file)
+            save(project, from, to)
+            waitFor(what, 120) { preview.surface !== before || (preview.error.isNotEmpty() && preview.error != old) }
+            delay(700)
+            note("$what: error '${preview.error.take(300)}', note '${preview.note}', texts ${texts(preview)}")
+        }
+        open(project, "app/list.blood")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood Preview")!!.activate(null) }
+        waitFor("the view", 120) { preview.error.isNotEmpty() || preview.surface?.frame != null }
+        delay(1000)
+        note("state, first: error '${preview.error}', texts ${texts(preview)}")
+        press(project, preview, preview.surface!!.frame!!.shapes.filterIsInstance<Run>().first { it.text == "Camping stove" }.box)
+        note("clicked: ${texts(preview)}")
+        edit("same Model", "app/parts/row.blood", "\"Camping stove\"", "\"Gas stove\"")
+        shot(project, "state-kept")
+        edit("new field in Packed", "app/parts/row.blood", "    map: bool = false", "    map: bool = false\n    rope: bool = false")
+        shot(project, "state-reset")
+        press(project, preview, preview.surface!!.frame!!.shapes.filterIsInstance<Run>().first { it.text == "Paper map" }.box)
+        val good = preview.surface
+        open(project, "app/parts/row.blood")
+        save(project, "rope: bool = false", "rope: bool = nonsense")
+        waitFor("the refusal", 120) { preview.error.isNotEmpty() }
+        note("broken edit: same view ${preview.surface === good}, texts ${texts(preview)}")
+        ui { preview.startOver() }
+        delay(500)
+        note("start over while broken: ${texts(preview)}")
+        edit("a Model JSON cannot hold", "app/parts/row.blood", "rope: bool = nonsense", "rope: ui.ImageId = ui.ImageId.none()")
     }
 
     // samples/shop: a view whose rows come from another file and whose words come from another package.

@@ -1,0 +1,123 @@
+/// Finds the types a view's state is made of, so the preview can carry it from one build to the next.
+namespace intellij_core
+
+/// A type declaration in the package.
+struct Decl {
+    name: str
+    home: str
+    /// Dotted names in the body: field types, among others that name no type.
+    uses: Vec<str>
+    generic: bool = false
+    /// An alias has no values of its own to encode.
+    alias: bool = false
+    /// It says how to encode itself.
+    json: bool = false
+}
+
+/// The dotted name that starts at token `i`, and the index after it.
+priv fn dotted(text: str, all: Vec<Token>, i: u64) -> (str, u64) {
+    let name: str = text[all[i].at..all[i].end].clone()
+    let at = i + 1
+    while at + 1 < all.len() && text.byte(all[at].at) == '.' && all[at + 1].mark == .Word {
+        name = "${name}.${text[all[at + 1].at..all[at + 1].end]}"
+        at += 2
+    }
+    (name, at)
+}
+
+/// Adds the declarations in one file to `decls`, and the types it writes a Json impl for to `json`.
+priv fn read_file(text: str, mut decls: Vec<Decl>, mut json: Vec<str>) {
+    let all = tokens(text)
+    let home: str = ""
+    let derives_json = false
+    let i = 0u64
+    while i < all.len() {
+        let word = text[all[i].at..all[i].end]
+        if word == "namespace" && i + 1 < all.len() {
+            let (name, next) = dotted(text, all, i + 1)
+            home = name
+            i = next
+            continue
+        }
+        if word == "derive" && i + 1 < all.len() && text.byte(all[i + 1].at) == '(' {
+            let stop = closing(text, all, i + 2)
+            for k in i + 2..stop { if text[all[k].at..all[k].end] == "Json" { derives_json = true } }
+            i = stop + 1
+            continue
+        }
+        if word == "for" && i >= 3 && i + 1 < all.len() && text[all[i - 1].at..all[i - 1].end] == "Json" {
+            let (name, next) = dotted(text, all, i + 1)
+            json.push("${home}.${name}")
+            json.push(name)
+            i = next
+            continue
+        }
+        let alias = word == "type"
+        if !(word == "struct" || word == "enum" || alias) || i + 1 >= all.len() || all[i + 1].mark != .Word {
+            i += 1
+            if word == "fn" { derives_json = false }
+            continue
+        }
+        let (name, next) = dotted(text, all, i + 1)
+        let generic = next < all.len() && text.byte(all[next].at) == '<'
+        let first = next
+        while first < all.len() && text.byte(all[first].at) != (if alias { '=' } else { '{' }) { first += 1 }
+        let stop = first + 1
+        if alias {
+            // To the end of its line.
+            while stop < all.len() && !text[all[first].at..all[stop].at].contains("\n") { stop += 1 }
+        } else {
+            stop = closing(text, all, first + 1)
+        }
+        let uses: Vec<str> = []
+        let k = first + 1
+        while k < stop {
+            if all[k].mark != .Word { k += 1; continue }
+            let (used, after_use) = dotted(text, all, k)
+            uses.push(used)
+            k = after_use
+        }
+        decls.push(Decl { name: "${home}.${name}", home: home.clone(), uses: move uses, generic, alias, json: derives_json })
+        derives_json = false
+        i = stop
+    }
+}
+
+/// The index of the declaration that `used` means in namespace `home`. It may name an enum's variant.
+priv fn lookup(decls: Vec<Decl>, home: str, used: str) -> Option<u64> {
+    let name: str = used.clone()
+    loop {
+        for i in 0..decls.len() {
+            if decls[i].name == "${home}.${name}" || decls[i].name == name { return .Some(i) }
+        }
+        let cut = 0u64
+        for i in 0..name.len() { if name.byte(i) == '.' { cut = i } }
+        if cut == 0 { return .None }
+        name = name[0..cut].clone()
+    }
+}
+
+/// The types that need a Json impl before `home.Model` can be encoded, in the order they are reached.
+/// `.None` without a `Model`, or when a generic type is in the way.
+pub fn state_types(home: str, files: Vec<str>) -> Option<Vec<str>> {
+    let decls: Vec<Decl> = []
+    let json: Vec<str> = []
+    for file in files { read_file(file, mut decls, mut json) }
+    let .Some(model) = lookup(decls, home, "Model") else { return .None }
+    let found: Vec<u64> = [model]
+    let names: Vec<str> = []
+    let i = 0u64
+    while i < found.len() {
+        let at = found[i]
+        i += 1
+        if decls[at].json || json.contains(decls[at].name) { continue }
+        if decls[at].generic { return .None }
+        if !decls[at].alias { names.push(decls[at].name.clone()) }
+        for used in decls[at].uses {
+            if lookup(decls, decls[at].home, used) is .Some(next) {
+                if !found.contains(next) { found.push(next) }
+            }
+        }
+    }
+    .Some(names)
+}

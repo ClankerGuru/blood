@@ -61,6 +61,15 @@ class StageTest {
         assertFalse(copy.resolve("labels").toFile().walk().any { it.isFile })
     }
 
+    @Test fun `a Model gets the exports that carry its state`() {
+        shop()
+        file("app/parts/row.blood", "namespace shop.ui\nstruct Row {}\n")
+        val view = file("app/list.blood", "namespace shop.ui\nstruct Model { rows: Vec<Row> }\n")
+        val state = stage.prepare(view).state!!.readText()
+        assertTrue("namespace shop.ui\n" in state)
+        assertTrue("@derive impl std.Json for shop.ui.Model;\n@derive impl std.Json for shop.ui.Row;" in state, state)
+    }
+
     @Test fun `a file whose package cannot be resolved is built alone`() {
         val view = shop()
         file("app/package.blood", "Package { name: \"shop\", deps: [Dep { name: \"x\", source: .Path { path: \"../gone\" } }] }")

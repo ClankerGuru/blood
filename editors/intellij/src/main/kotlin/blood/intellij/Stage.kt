@@ -19,7 +19,11 @@ import kotlin.io.path.writeBytes
  */
 class Stage(private val folder: Path, private val ours: Path, private val core: Core) {
     /** What to build, the folders it was copied from, and a remark when that was not the package. */
-    data class Plan(val entry: String, val sources: List<Path>, val note: String = "", val relock: Boolean)
+    data class Plan(
+        val entry: String, val sources: List<Path>, val note: String = "", val relock: Boolean,
+        /** The file that lets a view keep its state, when its `Model` allows one. */
+        val state: Path?,
+    )
 
     /** Brings the copy up to date with the files on disk. */
     fun prepare(view: Path): Plan {
@@ -49,23 +53,37 @@ class Stage(private val folder: Path, private val ours: Path, private val core: 
             files[into.resolve("package.blood")] = manifest.toByteArray()
         }
         val beside = home.relativeTo(root)
-        val namespace = NAMESPACE.find(view.readText())?.value ?: throw IOException("${view.name} names no namespace")
-        files[beside.resolve("native_surface.blood")] = ours.resolve("native_surface.blood").readBytes()
-        files[beside.resolve("native_frame.blood")] =
-            ours.resolve("frame.blood").readText().replaceFirst(NAMESPACE, namespace).toByteArray()
+        val namespace = NAMESPACE.find(view.readText())?.groupValues?.get(1) ?: throw IOException("${view.name} names no namespace")
+        val own = sources(home).filter { it.name.endsWith(".blood") && it.name != "package.blood" }.map { it.readText() }
+        val state = addOurs(files, beside, namespace, own)
         if (packages.size > 1 || home != root) {
             val members = packages.keys.joinToString { "\"${it.relativeTo(root)}\"" }
             files[Path.of("workspace.blood")] = "Workspace { members: [$members] }\n".toByteArray()
         }
         // The versions the project locked, from the nearest lock at or above the package.
         val lock = generateSequence(home) { it.parent }.map { it.resolve("package.lock") }.firstOrNull { it.isRegularFile() }
-        return Plan(entry, packages.keys.toList(), relock = write(files, lock))
+        return Plan(entry, packages.keys.toList(), relock = write(files, lock), state = state)
+    }
+
+    /** Puts the preview's files into the view's package at [beside]; returns the one that keeps state. */
+    private fun addOurs(files: MutableMap<Path, ByteArray>, beside: Path, namespace: String, sources: List<String>): Path? {
+        fun ours(name: String) = ours.resolve(name).readText().replaceFirst(NAMESPACE, "namespace $namespace")
+        files[beside.resolve("native_surface.blood")] = ours.resolve("native_surface.blood").readBytes()
+        files[beside.resolve("native_frame.blood")] = ours("frame.blood").toByteArray()
+        val types = core.stateTypes(namespace, sources) ?: return null
+        val state = beside.resolve("native_state.blood")
+        files[state] = ours("state.blood").replace(DERIVE, types.joinToString("\n") { DERIVE.replace("Model", it) }).toByteArray()
+        return folder.resolve(state).normalize()
     }
 
     private fun alone(view: Path, note: String): Plan {
-        val files = listOf("package.blood", "native_surface.blood", "frame.blood").associate { Path.of(it) to ours.resolve(it).readBytes() }
-        val text = view.readText().replaceFirst(NAMESPACE, "namespace preview").toByteArray()
-        return Plan("preview", listOf(view), note, write(files + (Path.of(view.name) to text), ours.resolve("package.lock")))
+        val text = view.readText().replaceFirst(NAMESPACE, "namespace preview")
+        val files = linkedMapOf(
+            Path.of("package.blood") to ours.resolve("package.blood").readBytes(),
+            Path.of(view.name) to text.toByteArray(),
+        )
+        val state = addOurs(files, Path.of(""), "preview", listOf(text))
+        return Plan("preview", listOf(view), note, write(files, ours.resolve("package.lock")), state)
     }
 
     /** The files under [at], without hidden ones and locks, entering only folders that [enter] allows. */
@@ -95,7 +113,8 @@ class Stage(private val folder: Path, private val ours: Path, private val core: 
     }
 
     private companion object {
-        val NAMESPACE = Regex("""(?m)^namespace\s+[\w.]+""")
+        val NAMESPACE = Regex("""(?m)^namespace\s+([\w.]+)""")
+        const val DERIVE = "@derive impl std.Json for Model;"
         val SKIPPED = setOf("target", "node_modules")
 
         fun common(a: Path, b: Path): Path = generateSequence(a) { it.parent }.first { b.startsWith(it) }

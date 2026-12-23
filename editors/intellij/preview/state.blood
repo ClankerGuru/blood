@@ -1,0 +1,30 @@
+/// Carries a view's `Model` from one build to the next as JSON. The plugin copies this file beside
+/// the view, in the view's own namespace, and derives an encoding for every type the `Model` holds.
+namespace preview
+
+/// Writes the state into `out` when it fits and returns its size; 0 for a handle that is not live.
+@export("save_surface")
+pub fn save_surface(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
+    let bytes = std.bytes.of_str(std.json.encode<Model>(s.model))
+    if bytes.len() <= out.len() {
+        for i in 0..bytes.len() { out[i] = bytes[i] }
+    }
+    bytes.len().to_u32()
+}
+
+/// Takes over a state saved by another build and returns whether it did. A state that this build
+/// would write differently comes from another shape of `Model` and is refused.
+@export("load_surface")
+pub fn load_surface(handle: u64, state: [u8]) -> bool {
+    let text = try { std.text.from_utf8_slice(state)? } catch { std.Malformed => return false }
+    let model = try { std.json.decode<Model>(text)? } catch { std.json.Bad => return false }
+    if std.json.encode<Model>(model) != text { return false }
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return false }
+    s.model = move model
+    std.hot.box_put<NativeFrame>(handle, move s)
+    true
+}
+
+@derive impl std.Json for Model;

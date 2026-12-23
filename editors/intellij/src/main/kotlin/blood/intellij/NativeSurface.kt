@@ -18,9 +18,10 @@ enum class Event(val code: Int) { TICK(1), RESIZE(2), MOVE(3), DOWN(4), UP(5), S
 
 /**
  * A Blood view built into the library at [path] by editors/intellij/preview, called through java.lang.foreign.
+ * With a [state] from an earlier build it goes on from there, if that still fits.
  * Blood keeps memory and its last trap per thread, so every call belongs on the UI thread.
  */
-class NativeSurface(path: Path, width: Float, height: Float) : AutoCloseable {
+class NativeSurface(private val path: Path, private val width: Float, private val height: Float, state: String? = null) : AutoCloseable {
     var frame by mutableStateOf<Frame?>(null)
         private set
     /** Why the view stopped, once it has. */
@@ -30,6 +31,8 @@ class NativeSurface(path: Path, width: Float, height: Float) : AutoCloseable {
     private val library = BloodLibrary(path)
     private val step = library.function("step_surface", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_LONG)
     private val close = library.function("close_surface", JAVA_BOOLEAN, JAVA_LONG)
+    private val save = library.optional("save_surface", JAVA_INT, JAVA_LONG, ADDRESS, JAVA_LONG)
+    private val load = library.optional("load_surface", JAVA_BOOLEAN, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val quads = Plane("quads", Frame.QUAD)
     private val runs = Plane("runs", Frame.RUN)
     private val clips = Plane("clips", Frame.CLIP)
@@ -39,8 +42,12 @@ class NativeSurface(path: Path, width: Float, height: Float) : AutoCloseable {
     private val handle = library.function("open_surface", JAVA_LONG, JAVA_FLOAT, JAVA_FLOAT, JAVA_BOOLEAN)
         .invokeWithArguments(width, height, false) as Long
 
+    /** Whether the state passed in was taken over. */
+    val resumed: Boolean
+
     init {
         checkTrap()
+        resumed = state != null && failure == null && load(state)
         send(Event.RESIZE, points(width), points(height))
     }
 
@@ -62,6 +69,24 @@ class NativeSurface(path: Path, width: Float, height: Float) : AutoCloseable {
             )
         }
     }
+
+    /** The view's `Model` as text, or null when this build cannot write it or the view has stopped. */
+    fun save(): String? {
+        val save = save ?: return null
+        if (failure != null) return null
+        return Arena.ofConfined().use { arena -> library.record(arena) { out, size -> save.invokeWithArguments(handle, out, size) as Int } }
+    }
+
+    private fun load(state: String): Boolean {
+        val load = load ?: return false
+        return Arena.ofConfined().use { arena ->
+            val text = arena.text(state)
+            load.invokeWithArguments(handle, text, text.byteSize()) as Boolean
+        }
+    }
+
+    /** The same build, from its first state. */
+    fun fresh() = NativeSurface(path, width, height)
 
     override fun close() {
         close.invokeWithArguments(handle)

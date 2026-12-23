@@ -1,0 +1,31 @@
+/// Tests for finding the types of a view's state.
+namespace intellij_core
+
+test "types are followed through other files, namespaces, aliases and enum payloads" {
+    let view: str = "/// struct Model { no: Comment }\nnamespace app\n\nenum Msg { Go { x: Unused } }\n\npub struct Model {\n    rows: Rows = []\n    page: app.nav.Page = app.nav.Page.Home\n    title: str = \"struct Fake { } $${f(\"}\")} $$$${\"\n}\n"
+    let rows: str = "namespace app\n\ntype Rows = Vec<Row>\n\n@derive(Copy)\nstruct Row { mark: Mark, n: u64 }\nenum Mark { Off, On { by: Who } }\nstruct Who { c: u8 = '\"' }\nstruct Unused {}\n"
+    let nav: str = "namespace app.nav\n\npub enum Page { Home, Item { at: Place } }\npub struct Place { x: f32 }\n"
+    let .Some(names) = state_types("app", [view, rows, nav]) else { assert false; return }
+    assert names == ["app.Model", "app.nav.Page", "app.Row", "app.nav.Place", "app.Mark", "app.Who"]
+}
+
+test "types that already encode themselves are left alone" {
+    let text: str = "namespace a\nstruct Model { x: X, y: Y, z: Z }\n@derive(Copy, std.Json)\nstruct X {}\nstruct Y {}\n@derive impl std.Json for Y;\nstruct Z {}\n"
+    let .Some(names) = state_types("a", [text]) else { assert false; return }
+    assert names == ["a.Model", "a.Z"]
+}
+
+test "without a Model, or with a generic type in it, there is nothing to carry" {
+    assert state_types("a", ["namespace a\nstruct Other {}"]) is .None
+    assert state_types("a", ["namespace b\nstruct Model {}"]) is .None
+    assert state_types("a", ["namespace a\nstruct Model { b: Pair<u64> }\nstruct Pair<T> { l: T, r: T }"]) is .None
+}
+
+test "unfinished source is read to its end" {
+    for text in ["namespace a\nstruct Model { x: \"", "namespace a\nstruct Model", "namespace a\nstruct Model { c: '"] {
+        assert state_types("a", [text[0..text.len()].clone()]) is .Some(_)
+    }
+    for text in ["namespace", "struct", "'", "\"\"\"$${", "@derive("] {
+        assert state_types("a", [text[0..text.len()].clone()]) is .None
+    }
+}

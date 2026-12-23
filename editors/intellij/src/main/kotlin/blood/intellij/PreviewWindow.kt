@@ -50,6 +50,7 @@ import kotlinx.coroutines.delay
 import org.jetbrains.jewel.bridge.addComposeTab
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.CircularProgressIndicator
+import org.jetbrains.jewel.ui.component.Link
 import org.jetbrains.jewel.ui.component.Text
 
 class PreviewWindowFactory : ToolWindowFactory, DumbAware {
@@ -68,6 +69,7 @@ private fun PreviewPanel(preview: Preview) {
             Modifier.fillMaxWidth().padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
         ) {
             Text(preview.view?.name ?: "Open a Blood view file: one with fn draw(s: Model, mut v: ui.View<Msg>)")
+            if (surface != null) Link("Start over", onClick = preview::startOver)
             if (preview.building) CircularProgressIndicator()
             val undrawn = surface?.frame?.header?.undrawn ?: 0
             if (undrawn > 0) Text("$undrawn icons, lines or images not drawn", color = colors.info)

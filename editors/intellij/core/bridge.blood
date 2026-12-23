@@ -24,6 +24,21 @@ pub fn blood_intellij_stage(manifest: [u8], mut out: [u8]) -> u32 {
     write("${record}${s.manifest}", mut out)
 }
 
+/// Lists the types whose values make up the state of the view in namespace `home`, one full name per
+/// line, `Model` first. `sources` is the package's files with a NUL between them. Sizes work as in
+/// `blood_intellij_summarize`; 0 means there is no `Model` or that its state cannot be carried over.
+@export("blood_intellij_state_types")
+pub fn blood_intellij_state_types(home: [u8], sources: [u8], mut out: [u8]) -> u32 {
+    let ns = try { std.text.from_utf8_slice(home)? } catch { std.Malformed => return 0 }
+    let text = try { std.text.from_utf8_slice(sources)? } catch { std.Malformed => return 0 }
+    let files: Vec<str> = []
+    for file in text.split("\0") { files.push(file[0..file.len()].clone()) }
+    let .Some(names) = state_types(ns, files) else { return 0 }
+    let record: str = ""
+    for name in names { record = "${record}${name}\n" }
+    write(record, mut out)
+}
+
 /// Copies `record` into `out` when it fits and returns its size.
 priv fn write(record: str, mut out: [u8]) -> u32 {
     let bytes = std.bytes.of_str(record)
@@ -33,8 +48,8 @@ priv fn write(record: str, mut out: [u8]) -> u32 {
     bytes.len().to_u32()
 }
 
-/// What preview/frame.blood exports.
-priv const SURFACE_SYMBOLS: str = "\"open_surface\", \"close_surface\", \"step_surface\", \"read_surface_*\""
+/// What preview/frame.blood and preview/state.blood export.
+priv const SURFACE_SYMBOLS: str = "\"open_surface\", \"close_surface\", \"step_surface\", \"save_surface\", \"load_surface\", \"read_surface_*\""
 
 /// Whether `line` reports an error.
 @export("blood_intellij_is_problem")
