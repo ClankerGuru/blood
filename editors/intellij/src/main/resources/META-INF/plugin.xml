@@ -17,6 +17,8 @@
         <textmate.bundleProvider implementation="blood.intellij.BloodTextMateBundle"/>
         <toolWindow id="Blood" anchor="right" icon="/icons/blood.svg"
                     factoryClass="blood.intellij.BloodWindowFactory"/>
+        <toolWindow id="Blood Preview" anchor="right" icon="AllIcons.Actions.Preview"
+                    factoryClass="blood.intellij.PreviewWindowFactory"/>
         <!--demo-->
     </extensions>
 </idea-plugin>

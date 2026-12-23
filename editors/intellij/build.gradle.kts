@@ -79,6 +79,12 @@ tasks.test {
 tasks.withType<PrepareSandboxTask>().configureEach {
     from(repo.resolve("editors/textmate")) { into(pluginName.map { "$it/textmate" }) }
     from(buildCore) { into(pluginName.map { "$it/native" }) }
+    // The Blood half of the preview; view.blood is the example standing in for the user's file.
+    from("preview") {
+        include("*.blood", "package.lock")
+        exclude("view.blood")
+        into(pluginName.map { "$it/preview" })
+    }
 }
 
 // ./gradlew runIde -PopenProject=DIR -PdemoOut=DIR drives that IDE through the features, writes
