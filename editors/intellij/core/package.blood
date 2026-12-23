@@ -1,0 +1,6 @@
+/// The logic behind the IntelliJ "Blood" tool window, called from Kotlin as a C-ABI library.
+Package {
+    name: "intellij_core"
+    caps: []
+    ffi: Ffi { symbols: ["blood_intellij_*"] }
+}

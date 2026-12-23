@@ -1,0 +1,109 @@
+/// Every sample is what blood 0.0.19 printed on a Mac, backtrace addresses left out.
+namespace intellij_core
+
+const REFUSED: str = """
+[check] rejected type_mismatch: expected `i64`, found `str` (hello.wrong) at wrong.blood:5:5 (expr 0)
+ --> wrong.blood:5:5
+  |
+5 |     "text"
+error: 1 definition(s) refused
+"""
+
+const FAILED_TESTS: str = """
+query-v2 test scope=workspace
+failt.bad index (depth 0, Direct) native
+  fail cases=1: blood trap: bounds_check in failt:failt.bad index at main.blood:21: index 4 out of bounds for len 1
+backtrace:
+
+  rerun: blood test 'failt.bad index' --engine native
+failt.sums (depth 0, Direct) unprepared
+refused failt.sums: [check] rejected untyped_literal: the literal has no type from its slot (failt.sums) at main.blood:16:12 (expr 3)
+listed=0 picked=3 executed=2 passed=1 failed=1 skipped=0 refused=1
+"""
+
+const FAILED_ASSERT: str = """
+query-v2 test scope=workspace
+asrt.sums (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in asrt:asrt.sums#aa60311efad8 (main.blood:17)
+2 != 3
+
+  rerun: blood test asrt.sums --engine native
+listed=0 picked=2 executed=2 passed=1 failed=1 skipped=0 refused=0
+"""
+
+const TRAP: str = """
+blood trap: bounds_check in boom:boom.pick at main.blood:5: index 7 out of bounds for len 1
+backtrace:
+"""
+
+test "a refused check names the first error and its place" {
+    let s = summarize(.Check, 1, REFUSED)
+    assert s.headline == "1 problem"
+    let .Some(p) = s.first else { assert false; return }
+    assert p.message == "type_mismatch: expected `i64`, found `str` (hello.wrong)"
+    assert p.place == Place { file: "wrong.blood", line: 5, column: 5 }
+}
+
+test "a clean check has no problem" {
+    assert summarize(.Check, 0, "ok: check\n") == Summary { headline: "No problems" }
+}
+
+test "test counts leave out the zeros" {
+    let ok = "ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0\n"
+    assert summarize(.Test, 0, ok) == Summary { headline: "1 passed" }
+    assert summarize(.Test, 1, FAILED_TESTS).headline == "1 passed, 1 failed, 1 refused"
+}
+
+test "a failed test names its trap" {
+    let .Some(p) = summarize(.Test, 1, FAILED_TESTS).first else { assert false; return }
+    assert p.message == "blood trap: bounds_check in failt:failt.bad index"
+    assert p.place == Place { file: "main.blood", line: 21 }
+}
+
+test "a failed assert has its place in parentheses" {
+    let .Some(p) = summarize(.Test, 1, FAILED_ASSERT).first else { assert false; return }
+    assert p.message == "blood failure: assert failed in asrt:asrt.sums#aa60311efad8"
+    assert p.place == Place { file: "main.blood", line: 17 }
+}
+
+test "a trap in a run is its problem" {
+    let s = summarize(.Run, 101, TRAP)
+    assert s.headline == "1 problem"
+    let .Some(p) = s.first else { assert false; return }
+    assert p.place == Place { file: "main.blood", line: 5 }
+}
+
+test "a run that only fails shows its exit code" {
+    assert summarize(.Run, 3, "bye\n") == Summary { headline: "Exited with code 3" }
+}
+
+test "a clean run keeps its own words to itself" {
+    let s = summarize(.Run, 0, "blood trap: just text at main.blood:5: hi\n")
+    assert s == Summary { headline: "Finished" }
+}
+
+test "only problem lines are marked" {
+    assert is_problem("error: 1 definition(s) refused")
+    assert is_problem("[load] rejected unbound_name: missing (main.blood) at main.blood:20:5")
+    assert !is_problem("ok: check")
+    assert !is_problem("hello at main.blood:3")
+}
+
+test "the record is written only when it fits" {
+    let out: [u8; 64] = [0; 64]
+    let n = blood_intellij_summarize(0, 0, "ok: check\n", mut out)
+    assert n == 15
+    let written = try { std.text.from_utf8_slice(out[0..15])? } catch { std.Malformed => "not UTF-8" }
+    assert written == "No problems\n\n\n\n"
+    let small: [u8; 4] = [0; 4]
+    assert blood_intellij_summarize(0, 0, "ok: check\n", mut small) == 15
+    assert small[0] == 0
+    assert blood_intellij_summarize(9, 0, "", mut out) == 0
+}
+
+test "bytes that are not UTF-8 are refused" {
+    let bad: [u8; 1] = [0xff]
+    let out: [u8; 64] = [0; 64]
+    assert blood_intellij_summarize(0, 1, bad, mut out) == 0
+    assert !blood_intellij_is_problem(bad)
+}

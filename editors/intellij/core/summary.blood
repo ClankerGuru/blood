@@ -1,0 +1,141 @@
+/// Reads what `blood check`, `blood test` and `blood run` print and says what it means.
+namespace intellij_core
+
+/// The command whose output is read. The wire code is its position, starting at 0.
+@derive(Copy, Eq, Show)
+pub enum Verb { Check, Test, Run }
+
+/// The verb for wire code `code`, or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn Verb.decode(code: u32) -> Option<Verb> {
+    match code {
+        0 => .Some(.Check)
+        1 => .Some(.Test)
+        2 => .Some(.Run)
+        _ => .None
+    }
+}
+
+/// A source position as Blood prints it. `line` is 0 when there is none; `column` may be 0 alone.
+@derive(Eq, Show)
+pub struct Place {
+    pub file: str = ""
+    pub line: u64 = 0
+    pub column: u64 = 0
+}
+
+/// The first problem in the output.
+@derive(Eq, Show)
+pub struct Problem {
+    pub message: str
+    pub place: Place = Place {}
+}
+
+/// What the tool window shows for one finished command.
+@derive(Eq, Show)
+pub struct Summary {
+    pub headline: str
+    pub first: Option<Problem> = .None
+}
+
+priv fn find(s: str, needle: str) -> Option<u64> {
+    try { .Some(s.find(needle)?) } catch { NotFound => .None }
+}
+
+priv fn number(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s)?) } catch { std.Malformed => .None, std.Overflow => .None }
+}
+
+/// The value of `key=N` in a line of space-separated pairs.
+pub fn pair(line: str, key: str) -> Option<u64> {
+    for word in line.split(" ") {
+        if word.starts_with(key) && word.len() > key.len() && word.byte(key.len()) == '=' {
+            return number(word[key.len() + 1..word.len()])
+        }
+    }
+    .None
+}
+
+/// Reads `FILE.blood:LINE`, with an optional `:COLUMN`, from one word.
+priv fn place(word: str) -> Option<Place> {
+    let parts = word.split(":")
+    if parts.len() < 2 || !parts[0].ends_with(".blood") { return .None }
+    let .Some(line) = number(parts[1]) else { return .None }
+    let column = if parts.len() > 2 { number(parts[2]) ?? 0 } else { 0 }
+    .Some(Place { file: parts[0].clone(), line, column })
+}
+
+/// Splits `text` at the first place it names: ` at FILE:LINE:COLUMN` or ` (FILE:LINE)`.
+priv fn located(text: str) -> Problem {
+    let from: u64 = 0
+    for word in text.split(" ") {
+        let bare = word.replace("(", "").replace(")", "")
+        if place(bare) is .Some(p) {
+            let before = text[0..from].trim()
+            let end = if before.ends_with(" at") { before.len() - 3 } else { before.len() }
+            return Problem { message: before[0..end].clone(), place: p }
+        }
+        from += word.len() + 1
+    }
+    Problem { message: text[0..text.len()].clone() }
+}
+
+/// Where the message starts in a line that reports a problem, or `.None` for any other line.
+priv fn message_at(line: str) -> Option<u64> {
+    if find(line, "] rejected ") is .Some(at) { return .Some(at + 11) }
+    let word = line.trim()
+    if word.starts_with("fail cases=") {
+        if find(line, ": ") is .Some(at) { return .Some(at + 2) }
+    }
+    if word.starts_with("blood trap: ") { return .Some(0) }
+    .None
+}
+
+/// The problem `line` reports, or `.None` for any other line.
+pub fn problem(line: str) -> Option<Problem> {
+    let .Some(at) = message_at(line) else { return .None }
+    .Some(located(line[at..line.len()]))
+}
+
+/// Whether the tool window should mark `line` as an error.
+pub fn is_problem(line: str) -> bool {
+    line.starts_with("error: ") || message_at(line).is_some()
+}
+
+priv fn counted(n: u64, one: str, many: str) -> str {
+    if n == 1 { "1 $one" } else { "$n $many" }
+}
+
+priv fn test_headline(line: str) -> Option<str> {
+    let .Some(passed) = pair(line, "passed") else { return .None }
+    let parts: Vec<str> = ["$passed passed"]
+    for key in ["failed", "skipped", "refused"] {
+        let n = pair(line, key) ?? 0
+        if n > 0 { parts.push("$n $key") }
+    }
+    .Some(std.text.join(parts, ", "))
+}
+
+/// Summarizes `output`, the complete text of a finished `verb` that exited with `exit`.
+pub fn summarize(verb: Verb, exit: i32, output: str) -> Summary {
+    let first: Option<Problem> = .None
+    let problems: u64 = 0
+    let tests: Option<str> = .None
+    for line in output.lines() {
+        if problem(line) is .Some(p) {
+            problems += 1
+            if first.is_none() { first = .Some(p) }
+        }
+        if verb == .Test && find(line, "listed=") is .Some(_) { tests = test_headline(line) }
+    }
+    // A program's own output may look like a diagnostic, so a clean exit has no problem to show.
+    if exit == 0 { first = .None }
+    let headline = match verb {
+        .Test if tests.is_some() => tests ?? ""
+        .Run if exit == 0 => "Finished"
+        _ if exit == 0 => "No problems"
+        _ if problems > 0 => counted(problems, "problem", "problems")
+        _ => "Exited with code $exit"
+    }
+    Summary { headline, first }
+}

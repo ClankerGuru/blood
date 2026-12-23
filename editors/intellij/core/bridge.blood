@@ -1,0 +1,31 @@
+/// The C ABI that Kotlin calls. Text is UTF-8 and every buffer belongs to the caller.
+namespace intellij_core
+
+/// Writes the summary of a finished command into `out` as five lines: headline, first error
+/// message, file, line, column (the last four empty without an error; 0 for an unknown number).
+/// Returns the size of the record; nothing is written when `out` is smaller. Returns 0 for an
+/// unknown `verb` or text that is not UTF-8.
+@export("blood_intellij_summarize")
+pub fn blood_intellij_summarize(verb: u32, exit: i32, output: [u8], mut out: [u8]) -> u32 {
+    let .Some(v) = Verb.decode(verb) else { return 0 }
+    let text = try { std.text.from_utf8_slice(output)? } catch { std.Malformed => return 0 }
+    let record = encode(summarize(v, exit, text))
+    let bytes = std.bytes.of_str(record)
+    if bytes.len() <= out.len() {
+        for i in 0..bytes.len() { out[i] = bytes[i] }
+    }
+    bytes.len().to_u32()
+}
+
+/// Whether `line` reports an error.
+@export("blood_intellij_is_problem")
+pub fn blood_intellij_is_problem(line: [u8]) -> bool {
+    let text = try { std.text.from_utf8_slice(line)? } catch { std.Malformed => return false }
+    is_problem(text)
+}
+
+/// The five-line record described at `blood_intellij_summarize`.
+pub fn encode(s: Summary) -> str {
+    let .Some(p) = s.first else { return "${s.headline}\n\n\n\n" }
+    "${s.headline}\n${p.message}\n${p.place.file}\n${p.place.line}\n${p.place.column}"
+}
