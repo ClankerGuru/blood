@@ -1,0 +1,315 @@
+package blood.intellij.demo
+
+import blood.intellij.Commands
+import blood.intellij.Box
+import blood.intellij.Phase
+import blood.intellij.Preview
+import blood.intellij.Run
+import com.intellij.codeInsight.daemon.impl.HighlightInfo
+import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ex.ApplicationManagerEx
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.ScrollType
+import com.intellij.openapi.editor.ex.util.EditorUtil
+import com.intellij.openapi.editor.impl.DocumentMarkupModel
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.WindowManager
+import com.intellij.ui.mac.foundation.Foundation
+import com.intellij.ui.mac.foundation.MacUtil
+import java.awt.Component
+import java.awt.Container
+import java.awt.KeyboardFocusManager
+import java.awt.Point
+import java.awt.Toolkit
+import java.awt.Window
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
+import java.awt.image.BufferedImage
+import java.io.File
+import java.util.concurrent.TimeUnit
+import javax.imageio.ImageIO
+import javax.swing.JTree
+import javax.swing.SwingUtilities
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/**
+ * Drives a sandbox IDE through the plugin's features, with a picture and a log line for each, then
+ * quits. The project holds main.blood (clean, with `greet`) and wrong.blood (one type error);
+ * `-PdemoParts` picks the features.
+ */
+class Demo : ProjectActivity {
+    private val out = File(System.getProperty("blood.demo.out")).apply { mkdirs() }
+    private val log = File(out, "demo.log").apply { writeText("") }
+
+    override suspend fun execute(project: Project) {
+        try {
+            delay(3000)
+            ui {
+                WindowManager.getInstance().getFrame(project)!!.setSize(1360, 860)
+                val windows = ToolWindowManager.getInstance(project)
+                windows.toolWindowIds.forEach { windows.getToolWindow(it)?.hide() }
+            }
+            val parts = mapOf<String, suspend (Project) -> Unit>(
+                "colors" to ::colors, "structure" to ::structure, "hover" to ::hover, "goto" to ::goTo,
+                "error" to ::error, "panel" to ::panel, "preview" to ::preview,
+            )
+            for (part in System.getProperty("blood.demo.parts").split(",")) parts.getValue(part)(project)
+        } catch (e: Throwable) {
+            note("FAILED " + e.stackTraceToString())
+        } finally {
+            // Later, so this activity has ended when the IDE waits for its activities.
+            ApplicationManagerEx.getApplicationEx().let { it.invokeLater { it.exit(true, true) } }
+        }
+    }
+
+    private suspend fun colors(project: Project) {
+        open(project, "main.blood")
+        waitFor("folding from the server") { ui { editor(project)!!.foldingModel.allFoldRegions.isNotEmpty() } }
+        ui {
+            val e = editor(project)!!
+            val keys = HashSet<String>()
+            val tokens = e.highlighter.createIterator(0)
+            while (!tokens.atEnd()) { tokens.textAttributesKeys.forEach { keys.add(it.externalName) }; tokens.advance() }
+            note("file type ${e.virtualFile!!.fileType.name}, ${keys.size} kinds of color: ${keys.sorted()}")
+            note("folds: " + e.foldingModel.allFoldRegions.map { e.document.getLineNumber(it.startOffset) + 1 })
+            act(e, "CommentByLineComment")
+            note("line comment gives: " + e.document.text.lines()[0])
+            e.caretModel.moveToOffset(0)
+            act(e, "CommentByLineComment")
+        }
+        shot(project, "colors")
+    }
+
+    private suspend fun structure(project: Project) {
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Structure")!!.activate(null) }
+        delay(5000)
+        ui {
+            val window = ToolWindowManager.getInstance(project).getToolWindow("Structure")!!
+            val tree = all(window.component).filterIsInstance<JTree>().firstOrNull()
+            note("structure: " + tree?.let { t -> (0 until t.rowCount).map { t.getPathForRow(it).lastPathComponent.toString() } })
+        }
+        shot(project, "structure")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Structure")!!.hide() }
+    }
+
+    private suspend fun hover(project: Project) {
+        rest(project, "greet", last = true)
+        if (ui { popups() }.isEmpty()) {
+            ui { editor(project)!!.let { it.caretModel.moveToOffset(it.document.text.lastIndexOf("greet()") + 2); act(it, "QuickJavaDoc") } }
+            delay(3000)
+            ui { note("quick documentation: " + popups().map { it.javaClass.simpleName + " " + it.size }) }
+        }
+        shot(project, "hover")
+        leave(project)
+    }
+
+    private suspend fun goTo(project: Project) {
+        ui {
+            val e = editor(project)!!
+            e.caretModel.moveToOffset(e.document.text.lastIndexOf("greet()") + 2)
+            act(e, "GotoDeclaration")
+        }
+        delay(3000)
+        ui { val at = editor(project)!!.caretModel.logicalPosition; note("go to definition of greet: line ${at.line + 1}, column ${at.column + 1}") }
+    }
+
+    private suspend fun error(project: Project) {
+        open(project, "wrong.blood")
+        waitFor("the error") { ui { errors(project).isNotEmpty() } }
+        ui { note("errors: " + errors(project)) }
+        rest(project, "\"text\"", last = true)
+        shot(project, "error")
+        leave(project)
+    }
+
+    private suspend fun panel(project: Project) {
+        val commands = project.service<Commands>()
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.activate(null) }
+        waitFor("the version") { commands.version.isNotEmpty() }
+        delay(2000)
+        note("version: ${commands.version}")
+        shot(project, "panel")
+        for ((button, x) in listOf("check" to 48, "test" to 128, "run" to 208)) {
+            val before = commands.status
+            click(project, x)
+            waitFor("blood $button to start") { commands.phase == Phase.RUNNING || commands.status != before }
+            waitFor("blood $button to end") { commands.phase != Phase.RUNNING }
+            delay(1000)
+            note("$button: ${commands.phase}, ${commands.status}, first error ${commands.problem}")
+            shot(project, "panel-$button")
+        }
+    }
+
+    // The project holds switches.blood, a view with three switches.
+    private suspend fun preview(project: Project) {
+        val preview = project.service<Preview>()
+        open(project, "switches.blood")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood Preview")!!.activate(null) }
+        waitFor("the view", 240) { preview.error.isNotEmpty() || preview.surface?.frame != null }
+        delay(2000)
+        note("preview: error '${preview.error}', texts ${texts(preview)}")
+        shot(project, "preview")
+        val aliases = preview.surface!!.frame!!.shapes.filterIsInstance<Run>().first { it.text == "Show aliases" }
+        press(project, preview, aliases.box)
+        shot(project, "preview-clicked")
+        note("boxes after the click: ${preview.surface!!.frame!!.shapes.size}, failure ${preview.surface!!.failure}")
+        // The view binds R to reversing its rows.
+        ui {
+            val target = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+            for ((id, code) in listOf(KeyEvent.KEY_PRESSED to KeyEvent.VK_R, KeyEvent.KEY_TYPED to KeyEvent.VK_UNDEFINED, KeyEvent.KEY_RELEASED to KeyEvent.VK_R)) {
+                target.dispatchEvent(KeyEvent(target, id, System.currentTimeMillis(), 0, code, 'r'))
+            }
+        }
+        delay(1500)
+        note("rows after pressing R, top to bottom: " + preview.surface!!.frame!!.shapes.filterIsInstance<Run>().sortedBy { it.box.y }.map { it.text })
+        shot(project, "preview-key")
+        val before = preview.surface
+        save(project, "Clean up speech", "Edited in IntelliJ")
+        val saved = System.nanoTime()
+        waitFor("the rebuilt view", 240) { preview.error.isNotEmpty() || preview.surface !== before }
+        note("redrawn %.1f s after the save: error '${preview.error}', texts ${texts(preview)}".format((System.nanoTime() - saved) / 1e9))
+        delay(1500)
+        shot(project, "preview-saved")
+        val good = preview.surface
+        save(project, "s.cleanup = !s.cleanup", "s.cleanup = 1")
+        waitFor("the refusal", 240) { preview.error.isNotEmpty() }
+        delay(1000)
+        note("a broken view: last good one still up ${preview.surface === good}, error '${preview.error}'")
+        shot(project, "preview-error")
+        val broken = System.nanoTime()
+        save(project, "s.cleanup = 1", "s.cleanup = !s.cleanup")
+        waitFor("the repaired view", 240) { preview.error.isEmpty() }
+        note("repaired %.1f s after the save".format((System.nanoTime() - broken) / 1e9))
+    }
+
+    private suspend fun save(project: Project, old: String, new: String) = ui {
+        val document = editor(project)!!.document
+        WriteCommandAction.runWriteCommandAction(project) { document.setText(document.text.replace(old, new)) }
+        FileDocumentManager.getInstance().saveDocument(document)
+    }
+
+    private fun texts(preview: Preview) = preview.surface?.frame?.shapes?.filterIsInstance<Run>()?.map { it.text }
+
+    // The canvas fills the bottom of the window's content, at the size the preview was told.
+    private suspend fun press(project: Project, preview: Preview, box: Box) {
+        ui {
+            val content = ToolWindowManager.getInstance(project).getToolWindow("Blood Preview")!!.contentManager.contents.first().component
+            mouse(content, Point((box.x + 10).toInt(), (content.height - preview.size.second + box.y + box.h / 2).toInt()))
+        }
+        delay(1500)
+    }
+
+    // A press on the button row, sent as mouse events to the Compose panel.
+    private suspend fun click(project: Project, x: Int) = ui {
+        mouse(ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.contentManager.contents.first().component, Point(x, BUTTON_Y))
+    }
+
+    private fun mouse(content: Component, at: Point) {
+        val target = SwingUtilities.getDeepestComponentAt(content, at.x, at.y)
+        val local = SwingUtilities.convertPoint(content, at, target)
+        val now = System.currentTimeMillis()
+        val left = InputEvent.BUTTON1_DOWN_MASK
+        for ((id, mask, count) in listOf(
+            Triple(MouseEvent.MOUSE_MOVED, 0, 0), Triple(MouseEvent.MOUSE_PRESSED, left, 1), Triple(MouseEvent.MOUSE_RELEASED, 0, 1),
+        )) target.dispatchEvent(MouseEvent(target, id, now, mask, local.x, local.y, count, false, if (count == 0) 0 else MouseEvent.BUTTON1))
+    }
+
+    private suspend fun rest(project: Project, text: String, last: Boolean) {
+        ui { editor(project)!!.let { it.scrollingModel.scrollTo(it.offsetToLogicalPosition(it.document.text.lastIndexOf(text)), ScrollType.MAKE_VISIBLE) } }
+        for (step in 0..3) {
+            ui {
+                val e = editor(project)!!
+                val at = if (last) e.document.text.lastIndexOf(text) else e.document.text.indexOf(text)
+                val xy = e.offsetToXY(at + 2)
+                move(e.contentComponent, xy.x + step, xy.y + e.lineHeight / 2)
+            }
+            delay(150)
+        }
+        delay(3500)
+        ui { note("hover on $text: popups " + popups().map { w -> all(w).filterIsInstance<javax.swing.text.JTextComponent>().map { it.document.getText(0, it.document.length).trim() } }) }
+    }
+
+    private suspend fun leave(project: Project) {
+        ui { move(editor(project)!!.contentComponent, 600, 700) }
+        delay(1500)
+    }
+
+    private fun move(c: Component, x: Int, y: Int) = Toolkit.getDefaultToolkit().systemEventQueue
+        .postEvent(MouseEvent(c, MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, x, y, 0, false, 0))
+
+    private fun errors(project: Project): List<String> =
+        DocumentMarkupModel.forDocument(editor(project)!!.document, project, false)?.allHighlighters.orEmpty()
+            .mapNotNull { HighlightInfo.fromRangeHighlighter(it) }
+            .filter { it.severity >= HighlightSeverity.ERROR }
+            .map { "${it.description} at '${it.text}'" }
+
+    private suspend fun open(project: Project, name: String) {
+        val file = LocalFileSystem.getInstance().refreshAndFindFileByPath("${project.basePath}/$name")!!
+        ui { FileEditorManager.getInstance(project).openFile(file, true) }
+        delay(3000)
+    }
+
+    private fun editor(project: Project): Editor? = FileEditorManager.getInstance(project).selectedTextEditor
+
+    private fun act(e: Editor, id: String) =
+        ActionUtil.invokeAction(ActionManager.getInstance().getAction(id), EditorUtil.getEditorDataContext(e), "demo", null, null)
+
+    private fun popups() = Window.getWindows().filter { it.isShowing && it !is java.awt.Frame }
+
+    private fun all(c: Component): List<Component> =
+        listOf(c) + (c as? Container)?.components.orEmpty().flatMap(::all)
+
+    // A real capture of the IDE window; a popup is a window of its own, captured too and laid where it stood.
+    private suspend fun shot(project: Project, name: String) {
+        val frame = ui { WindowManager.getInstance().getFrame(project)!! }
+        val picture = capture(frame) ?: return note("$name.png: screencapture gave nothing")
+        val popups = ui { popups() }
+        val scale = picture.width.toDouble() / frame.width
+        for (w in popups) {
+            val g = picture.createGraphics()
+            capture(w)?.let { g.drawImage(it, ((w.x - frame.x) * scale).toInt(), ((w.y - frame.y) * scale).toInt(), null) }
+            g.dispose()
+        }
+        ImageIO.write(picture, "png", File(out, "$name.png"))
+        note("$name.png: screencapture of the window and ${popups.size} popups")
+    }
+
+    private suspend fun capture(window: Window): BufferedImage? {
+        val number = ui { Foundation.invoke(MacUtil.getWindowFromJavaWindow(window), "windowNumber").toInt() }
+        return withContext(Dispatchers.IO) {
+            val file = File.createTempFile("window", ".png", out)
+            try {
+                ProcessBuilder("/usr/sbin/screencapture", "-x", "-o", "-l$number", file.path).start().waitFor(20, TimeUnit.SECONDS)
+                ImageIO.read(file)
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    private suspend fun waitFor(what: String, halves: Int = 60, done: suspend () -> Boolean) {
+        repeat(halves) { if (done()) return; delay(500) }
+        note("gave up waiting for $what")
+    }
+
+    private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
+
+    private fun note(text: String) = log.appendText(text + "\n")
+
+    private companion object {
+        const val BUTTON_Y = 82
+    }
+}
