@@ -1,0 +1,142 @@
+/// Reads and edits what a manifest says about dependencies, and reads what `blood pkg` asks for.
+namespace intellij_core
+
+/// One entry of `deps` or `test_deps`.
+@derive(Eq, Show)
+pub struct Dependency {
+    pub name: str
+    /// For people: `Blood`, `workspace`, a folder, or a repository with its tag, branch or revision.
+    pub source: str
+    pub for_tests: bool = false
+}
+
+/// The string value of `key` between tokens `from` and `to`, at `depth` brackets.
+priv fn value(text: str, all: Vec<Token>, from: u64, to: u64, depth: u64, key: str) -> Option<str> {
+    let .Some(at) = after(text, all, from, to, depth, [key.clone(), ":"]) else { return .None }
+    string_at(text, all, at)
+}
+
+/// The dependencies in the package manifest `text`; none for any other text.
+pub fn dependencies(text: str) -> Vec<Dependency> {
+    let out: Vec<Dependency> = []
+    let all = tokens(text)
+    let .Some(top) = after(text, all, 0, all.len(), 0, ["Package", "{"]) else { return out }
+    let end = closing(text, all, top)
+    for list in ["deps", "test_deps"] {
+        let .Some(first) = after(text, all, top, end, 0, [list.clone(), ":", "["]) else { continue }
+        let last = closing(text, all, first)
+        let i = first
+        while i < last {
+            if !spells(text, all, i, ["Dep", "{"]) { i += 1; continue }
+            let stop = closing(text, all, i + 2)
+            if value(text, all, i + 2, stop, 0, "name") is .Some(name) {
+                out.push(Dependency { name, source: source(text, all, i + 2, stop), for_tests: list == "test_deps" })
+            }
+            i = stop + 1
+        }
+    }
+    out
+}
+
+priv fn source(text: str, all: Vec<Token>, from: u64, to: u64) -> str {
+    if after(text, all, from, to, 0, ["source", ":", ".", "Blood"]) is .Some(_) { return "Blood" }
+    if value(text, all, from, to, 1, "url") is .Some(url) {
+        for key in ["tag", "branch", "rev"] {
+            if value(text, all, from, to, 1, key) is .Some(at) { return "${url} ${key} ${at}" }
+        }
+        return url
+    }
+    value(text, all, from, to, 1, "path") ?? "workspace"
+}
+
+/// The tokens after `Package {` or `Workspace {` and the index of its closing bracket.
+priv fn body(text: str, all: Vec<Token>) -> Option<(u64, u64)> {
+    for kind in ["Workspace", "Package"] {
+        if after(text, all, 0, all.len(), 0, [kind.clone(), "{"]) is .Some(top) { return .Some((top, closing(text, all, top))) }
+    }
+    .None
+}
+
+/// Adds `grants`, each written as `Grant { .. }`, to the manifest `text`. Those that are there already
+/// are left out. `.None` when there is no manifest or nothing to add.
+pub fn add_grants(text: str, grants: Vec<str>) -> Option<str> {
+    let all = tokens(text)
+    let .Some((top, end)) = body(text, all) else { return .None }
+    if end >= all.len() { return .None }
+    let fresh: Vec<str> = []
+    for grant in grants { if !text.contains(grant) { fresh.push(grant.clone()) } }
+    if fresh.len() == 0 { return .None }
+    let list = std.text.join(fresh, ",\n        ")
+    if after(text, all, top, end, 0, ["grants", ":", "["]) is .Some(first) {
+        let at = all[first - 1].end
+        let rest: str = if closing(text, all, first) == first { "" } else { "," }
+        return .Some("${text[0..at]}\n        ${list}${rest}${text[at..text.len()]}")
+    }
+    // On lines of its own, after the last field.
+    let tail = all[end - 1].end
+    .Some("${text[0..tail]}\n    grants: [\n        ${list},\n    ]\n${text[all[end].at..text.len()]}")
+}
+
+/// Takes the grants that start at the dependency `name` out of the manifest `text`, because Blood
+/// refuses to remove a dependency that they name. `.None` when there are none.
+pub fn drop_grants(text: str, name: str) -> Option<str> {
+    let all = tokens(text)
+    let .Some((top, end)) = body(text, all) else { return .None }
+    let .Some(first) = after(text, all, top, end, 0, ["grants", ":", "["]) else { return .None }
+    let last = closing(text, all, first)
+    let out: str = text[0..all[first - 1].end].clone()
+    let kept = all[first - 1].end
+    let dropped = false
+    let left = 0u64
+    let i = first
+    while i < last {
+        if !spells(text, all, i, ["Grant", "{"]) { i += 1; continue }
+        let stop = closing(text, all, i + 2)
+        let mine = match after(text, all, i + 2, stop, 0, ["via", ":", "["]) {
+            .Some(at) => (string_at(text, all, at) ?? "") == name
+            .None => false
+        }
+        let next = if stop + 1 < last && text[all[stop + 1].at..all[stop + 1].end] == "," { stop + 1 } else { stop }
+        if mine {
+            out = "${out}${text[kept..all[i - 1].end]}"
+            kept = all[next].end
+            dropped = true
+        } else {
+            left += 1
+        }
+        i = next + 1
+    }
+    if !dropped { return .None }
+    // Nothing left: the field goes too, back to the end of what is before `grants: [`.
+    if left == 0 && last < all.len() {
+        let more = last + 1 < end && text[all[last + 1].at..all[last + 1].end] == ","
+        return .Some("${text[0..all[first - 4].end]}${text[all[if more { last + 1 } else { last }].end..text.len()]}")
+    }
+    .Some("${out}${text[kept..text.len()]}")
+}
+
+/// What `blood pkg add` wants allowed before it adds a package.
+@derive(Eq, Show)
+pub struct Approval {
+    /// Options for the same command that allow what the package itself needs.
+    pub flags: str = ""
+    /// Entries for the `grants` of the workspace, or of the package without one.
+    pub grants: Vec<str> = []
+    /// What is asked, one line for each package.
+    pub wants: Vec<str> = []
+}
+
+/// The approval that `output` asks for, or `.None`.
+pub fn approval(output: str) -> Option<Approval> {
+    if find(output, "authority approval required") is .None { return .None }
+    let flags: str = ""
+    let grants: Vec<str> = []
+    let wants: Vec<str> = []
+    for line in output.lines() {
+        let words: str = line.trim()
+        if words.starts_with("flags:") { flags = words[6..words.len()].trim().clone() }
+        if words.starts_with("grants:") { grants.push(words[7..words.len()].trim().clone()) }
+        if words.starts_with("direct dependency") || words.starts_with("transitive dependency") { wants.push(words.clone()) }
+    }
+    .Some(Approval { flags, grants, wants })
+}

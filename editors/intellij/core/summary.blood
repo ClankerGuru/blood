@@ -1,9 +1,9 @@
-/// Reads what `blood check`, `blood test` and `blood run` print and says what it means.
+/// Reads what a `blood` command prints and says what it means.
 namespace intellij_core
 
 /// The command whose output is read. The wire code is its position, starting at 0.
 @derive(Copy, Eq, Show)
-pub enum Verb { Check, Test, Run }
+pub enum Verb { Check, Test, Run, Other }
 
 /// The verb for wire code `code`, or `.None`.
 @budget(max_heap_allocs: 0)
@@ -12,6 +12,7 @@ pub fn Verb.decode(code: u32) -> Option<Verb> {
         0 => .Some(.Check)
         1 => .Some(.Test)
         2 => .Some(.Run)
+        3 => .Some(.Other)
         _ => .None
     }
 }
@@ -116,6 +117,20 @@ priv fn test_headline(line: str) -> Option<str> {
     .Some(std.text.join(parts, ", "))
 }
 
+/// What the command said about itself: its last line that starts as Blood's own reports do.
+priv fn said(output: str, exit: i32) -> str {
+    let found: Option<str> = .None
+    let findings = 0u64
+    for line in output.lines() {
+        if find(line, ": warning lint[") is .Some(_) || find(line, ": error lint[") is .Some(_) { findings += 1 }
+        for mark in ["ok: ", "error: ", "pkg: ", "pkg (dry-run): ", "blood: ", "dead: ", "committed: "] {
+            if line.starts_with(mark) { found = .Some(line[mark.len()..line.len()].clone()) }
+        }
+    }
+    if found is .None && findings > 0 { return counted(findings, "lint finding", "lint findings") }
+    found ?? (if exit == 0 { "Finished" } else { "Exited with code $exit" })
+}
+
 /// Summarizes `output`, the complete text of a finished `verb` that exited with `exit`.
 pub fn summarize(verb: Verb, exit: i32, output: str) -> Summary {
     let first: Option<Problem> = .None
@@ -133,8 +148,9 @@ pub fn summarize(verb: Verb, exit: i32, output: str) -> Summary {
     let headline = match verb {
         .Test if tests.is_some() => tests ?? ""
         .Run if exit == 0 => "Finished"
-        _ if exit == 0 => "No problems"
-        _ if problems > 0 => counted(problems, "problem", "problems")
+        .Check if exit == 0 => "No problems"
+        _ if problems > 0 && exit != 0 => counted(problems, "problem", "problems")
+        .Other => said(output, exit)
         _ => "Exited with code $exit"
     }
     Summary { headline, first }

@@ -1,0 +1,46 @@
+/// Tests for dependencies and grants. The `pkg add` text is what Blood 0.0.19 printed.
+namespace intellij_core
+
+test "dependencies of every source" {
+    let text: str = "Package {\n    name: \"app\"\n    deps: [Dep { name: \"csv\", source: .Blood }, Dep { name: \"near\" }, Dep { name: \"lib\", source: .Path { path: \"../lib\" } }]\n    test_deps: [Dep { name: \"far\", source: .Git { url: \"https://x/y\", tag: \"v1\", path: \"p\" }, caps: [.Net] }]\n}\n"
+    assert dependencies(text) == [
+        Dependency { name: "csv", source: "Blood" },
+        Dependency { name: "near", source: "workspace" },
+        Dependency { name: "lib", source: "../lib" },
+        Dependency { name: "far", source: "https://x/y tag v1", for_tests: true },
+    ]
+    assert dependencies("Workspace { members: [] }").len() == 0
+}
+
+const ONE: str = "Grant { via: [\"http\", \"tls\"], caps: [.Fs] }"
+const TWO: str = "Grant { via: [\"jwt\"], caps: [.Clock] }"
+
+test "grants are added once and taken out with their package" {
+    let before: str = "Workspace {\n    members: [\"app\"]\n}\n"
+    let .Some(with_one) = add_grants(before, [ONE]) else { assert false; return }
+    assert with_one == "Workspace {\n    members: [\"app\"]\n    grants: [\n        ${ONE},\n    ]\n}\n"
+    assert add_grants(with_one, [ONE]) is .None
+    let .Some(both) = add_grants(with_one, [ONE, TWO]) else { assert false; return }
+    assert both.contains("[\n        ${TWO},\n        ${ONE},\n    ]")
+    let .Some(left) = drop_grants(both, "http") else { assert false; return }
+    assert !left.contains("http")
+    assert left.contains(TWO)
+    assert drop_grants(left, "http") is .None
+    assert drop_grants(left, "jwt") == .Some(before.clone())
+    assert drop_grants(before, "http") is .None
+    assert add_grants("nothing", [ONE]) is .None
+}
+
+test "grants without a comma after the last" {
+    let .Some(left) = drop_grants("Package { name: \"a\", grants: [${TWO}, ${ONE}] }", "http") else { assert false; return }
+    assert left == "Package { name: \"a\", grants: [${TWO},] }"
+}
+
+test "what pkg add asks for" {
+    let text: str = "pkg: authority approval required (no files modified)\n  direct dependency 'http' requires caps: [.Fs]\n    manifest: Dep { name: \"http\" }\n    flags:    --caps Clock,Fs\n  transitive dependency 'tls' (via http -> tls) requires caps: [.Fs]\n    grants:   ${ONE}\n"
+    let .Some(a) = approval(text) else { assert false; return }
+    assert a.flags == "--caps Clock,Fs"
+    assert a.grants == [ONE]
+    assert a.wants.len() == 2
+    assert approval("pkg: added csv") is .None
+}

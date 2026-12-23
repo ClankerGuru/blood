@@ -107,3 +107,15 @@ test "bytes that are not UTF-8 are refused" {
     assert blood_intellij_summarize(0, 1, bad, mut out) == 0
     assert !blood_intellij_is_problem(bad)
 }
+
+test "any other command is summed up by its own report" {
+    assert summarize(.Other, 0, "ok: 0 lint findings\n").headline == "0 lint findings"
+    assert summarize(.Other, 0, "pkg: added csv\n  + csv 0.1.0\n").headline == "added csv"
+    assert summarize(.Other, 1, "pkg: package 'ui' not found\n").headline == "package 'ui' not found"
+    let finding: str = "main.blood:7:13: warning lint[needless_clone] (app.main): copy of `str` at its last use\n"
+    assert summarize(.Other, 1, finding).headline == "1 lint finding"
+    assert summarize(.Other, 0, "${finding}lint --fix: 1 sites\n  app.main  main.blood\ncommitted: wrote main.blood\n").headline == "wrote main.blood"
+    assert summarize(.Other, 0, ". defs=2\n").headline == "Finished"
+    assert summarize(.Other, 2, "").headline == "Exited with code 2"
+    assert summarize(.Other, 1, REFUSED).headline == "1 problem"
+}

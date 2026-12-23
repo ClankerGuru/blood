@@ -78,6 +78,41 @@ pub fn blood_intellij_tested(report: [u8], mut out: [u8]) -> u32 {
     write_bytes(record.view_of(), mut out)
 }
 
+/// Writes the dependencies in the package manifest `manifest` into `out`, three fields each: name,
+/// source, `1` if only for tests. A NUL ends every field. Sizes work as in `blood_intellij_summarize`;
+/// 0 means there are none.
+@export("blood_intellij_dependencies")
+pub fn blood_intellij_dependencies(manifest: [u8], mut out: [u8]) -> u32 {
+    let text = try { std.text.from_utf8_slice(manifest)? } catch { std.Malformed => return 0 }
+    let record = std.bytes.Bytes.new()
+    for d in dependencies(text) {
+        for field in [d.name.clone(), d.source.clone(), if d.for_tests { "1" } else { "" }] { put(mut record, field) }
+    }
+    write_bytes(record.view_of(), mut out)
+}
+
+/// Writes what `blood pkg add` asks for in `output` into `out`: the options, the grants and the wants,
+/// the last two one per line. A NUL ends each of the three. 0 means that it asks for nothing.
+@export("blood_intellij_approval")
+pub fn blood_intellij_approval(output: [u8], mut out: [u8]) -> u32 {
+    let text = try { std.text.from_utf8_slice(output)? } catch { std.Malformed => return 0 }
+    let .Some(a) = approval(text) else { return 0 }
+    let record = std.bytes.Bytes.new()
+    for field in [a.flags.clone(), std.text.join(a.grants, "\n"), std.text.join(a.wants, "\n")] { put(mut record, field) }
+    write_bytes(record.view_of(), mut out)
+}
+
+/// Writes `manifest` with the grants in `change`, one per line, added into `out`, or with those of the
+/// dependency `change` taken out when `add` is false. 0 means that nothing changes.
+@export("blood_intellij_grants")
+pub fn blood_intellij_grants(manifest: [u8], change: [u8], add: bool, mut out: [u8]) -> u32 {
+    let text = try { std.text.from_utf8_slice(manifest)? } catch { std.Malformed => return 0 }
+    let what = try { std.text.from_utf8_slice(change)? } catch { std.Malformed => return 0 }
+    let edited = if add { add_grants(text, what.lines()) } else { drop_grants(text, what) }
+    let .Some(new) = edited else { return 0 }
+    write(new, mut out)
+}
+
 /// Adds `field` and the NUL that ends it. A program may print NULs of its own, which would end it early.
 priv fn put(mut record: std.bytes.Bytes, field: str) {
     record.push_str(field.replace("\0", ""))
