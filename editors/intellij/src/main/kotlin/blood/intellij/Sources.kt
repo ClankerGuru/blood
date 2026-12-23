@@ -31,6 +31,16 @@ object Sources {
         }.toList()
     }
 
+    /** The name at [offset], with what stands before it: `std.sys.Stdio` for a caret in `Stdio`. */
+    fun nameAt(text: CharSequence, offset: Int): String? {
+        fun word(i: Int) = i in text.indices && (text[i].isLetterOrDigit() || text[i] == '_')
+        var end = offset
+        while (word(end)) end++
+        var start = offset
+        while (word(start - 1) || (start > 0 && text[start - 1] == '.' && word(start - 2))) start--
+        return text.substring(start, end).trim('.').takeIf { it.isNotEmpty() && !it[0].isDigit() }
+    }
+
     fun text(file: VirtualFile): CharSequence = FileDocumentManager.getInstance().getCachedDocument(file)?.immutableCharSequence ?: VfsUtil.loadText(file)
 
     /** The file and place of the test called [name], as Blood reports it. Needs read access. */

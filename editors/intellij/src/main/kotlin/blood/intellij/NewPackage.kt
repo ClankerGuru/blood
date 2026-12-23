@@ -5,6 +5,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.LangDataKeys
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.DumbAwareAction
@@ -71,6 +72,7 @@ private fun scaffold(project: Project, refresh: VirtualFile, target: Path, kind:
     if (problem != null) return Scaffold.report(project, problem)
     VfsUtil.markDirtyAndRefresh(false, true, true, refresh)
     project.guessProjectDir()?.findChild("workspace.blood")?.refresh(false, false)
+    project.service<Commands>().refreshRoot()
     VfsUtil.findFile(target.resolve(kind.opens), true)?.let { OpenFileDescriptor(project, it).navigate(true) }
 }
 

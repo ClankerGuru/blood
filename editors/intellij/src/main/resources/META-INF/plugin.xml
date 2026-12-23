@@ -5,7 +5,8 @@
     <description><![CDATA[
         Support for the Blood programming language: syntax colors, comments and brackets from the
         TextMate grammar; errors, hover, go to definition, structure and folding from
-        <code>blood lsp</code>; and a Blood tool window that runs check, test and run.
+        <code>blood lsp</code>; New Project and package wizards; run configurations with a test tree;
+        and a Blood tool window for code, packages, the toolchain and the guide.
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
@@ -25,6 +26,7 @@
         <runConfigurationProducer implementation="blood.intellij.BloodRunProducer"/>
         <codeInsight.lineMarkerProvider language="textmate" implementationClass="blood.intellij.BloodGutter"/>
         <consoleFilterProvider implementation="blood.intellij.BloodConsoleFilters"/>
+        <editorNotificationProvider implementation="blood.intellij.BloodBanner"/>
         <notificationGroup id="Blood" displayType="BALLOON"/>
         <!--demo-->
     </extensions>
@@ -40,6 +42,23 @@
             <action id="Blood.Initialize" class="blood.intellij.InitializeAction" text="Initialize Blood Project…"
                     description="Create a package or workspace in this folder with blood new"/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </group>
+        <group id="Blood.Files" class="blood.intellij.BloodGroup" text="Blood" popup="true" icon="/icons/blood.svg">
+            <action id="Blood.CheckFile" class="blood.intellij.CheckFile" text="Check"/>
+            <action id="Blood.LintFile" class="blood.intellij.LintFile" text="Lint"/>
+            <action id="Blood.OutlineFile" class="blood.intellij.OutlineFile" text="Outline"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </group>
+        <group id="Blood.Editor" class="blood.intellij.BloodGroup" text="Blood" popup="true" icon="/icons/blood.svg">
+            <action id="Blood.ShowSource" class="blood.intellij.ShowSource" text="Show Source"/>
+            <action id="Blood.ShowDocs" class="blood.intellij.ShowDocs" text="Show Signature and Docs"/>
+            <action id="Blood.ShowCallers" class="blood.intellij.ShowCallers" text="Show Callers"/>
+            <action id="Blood.ShowExpanded" class="blood.intellij.ShowExpanded" text="Show Derived Code"/>
+            <separator/>
+            <reference ref="Blood.CheckFile"/>
+            <reference ref="Blood.LintFile"/>
+            <reference ref="Blood.OutlineFile"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
         </group>
     </actions>
 </idea-plugin>

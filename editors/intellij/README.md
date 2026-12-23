@@ -15,12 +15,16 @@ Runs on IntelliJ 2026.3 (build 263) or newer, with Blood installed on `PATH` or 
 | Hover, go to definition, folding | `blood lsp` | [hover](docs/hover.png) |
 | Structure view | `blood lsp` | [structure](docs/structure.png) |
 | **New Project > Blood**: an application, a library or a workspace with a first package | `blood new` | [dialog](docs/wizard.png), [the project](docs/wizard-made.png) |
-| **New > Blood Package**, **Blood File**; **Tools > Blood > Initialize Blood Project** for a folder that has none | `blood new`, which never overwrites a file | |
+| **New > Blood Package**, **Blood File**; **Tools > Blood > Initialize Blood Project** for a folder that has none | `blood new`, which never overwrites a file | [offer](docs/init-banner.png), [dialog](docs/init-dialog.png) |
 | Run icons beside `fn main`, tests and `bench_*`, with Trace, Profile, Build and more in their menu; **Run** on files and folders | `blood run`, `test`, `bench`, `build`, `profile` | [gutter](docs/test-tree.png) |
 | A test tree with rerun of failures and a way to the source. Blood reports no time per test, so the tree shows 0 ms | `blood test --json` | [tree](docs/test-tree.png) |
 | **Blood** run configurations for `run`, `test`, `build`, `check`, `lint`, `bench`, `profile`, `map`, `show` and `load`, with a control for each option the installed Blood names in `--help-all` | `core/usage.blood` | [options](docs/run-options.png) |
 | Places such as `main.blood:5:12` are links in the Run window | | |
-| **Blood** tool window: Check, Test, Run, Stop | `core/` reads the output, Compose draws it | [check](docs/panel-check.png) |
+| **Blood** tool window, **Code**: Check, Test, Run, Build, Lint, Stop; fixing lint findings after a look at them, dead code, maps, benchmarks, profiles. Places in the output are links | `core/` reads the output, Compose draws it | [code](docs/tab-code.png), [an error](docs/panel-check.png) |
+| **Packages**: add with every option, update, lock, fetch, info, why, remove. A package that wants the network, files or C code is added after you allow it | `blood pkg`, `core/packages.blood` | [add](docs/packages-add.png), [allow](docs/packages-allow.png), [list](docs/packages.png) |
+| **Toolchain**: updates, installed versions, a version for this project, the build cache, the daemon, restarting the language server | `blood update`, `toolchain`, `cache`, `daemon` | [toolchain](docs/tab-toolchain.png) |
+| **Guide**: the manual of the installed Blood | `blood guide`, drawn by the IDE's Markdown renderer | [guide](docs/tab-guide-topic.png) |
+| A **Blood** menu in the editor: source, docs, callers and derived code of the name at the caret. There and in the Project view: check, lint and outline of a file or folder | `blood show`, `check`, `lint`, `map` | [callers](docs/menu-callers.png) |
 | **Blood Preview** tool window: the view, live | `preview/` and Compose | [drawn](docs/preview.png), [clicked](docs/preview-clicked.png), [saved](docs/preview-saved.png), [refused](docs/preview-error.png) |
 
 ## Preview
@@ -60,7 +64,7 @@ The library calls need native access. IntelliJ 2026.3.2 starts with it enabled, 
 
 | Path | Purpose |
 | --- | --- |
-| `core/` | Blood: turns the output of check, test and run into a headline and a first error, prepares a manifest for the preview, and finds the types a view's state is made of |
+| `core/` | Blood: turns the output of a command into a headline and a first error, reads and edits dependencies and grants in manifests, prepares a manifest for the preview, and finds the types a view's state is made of |
 | `preview/` | Blood: the native surface and its exports; `view.blood` is a sample view |
 | `samples/` | Projects to try the preview with: `shop`, a small workspace, and `trail`, one with a photo, icons and lines |
 | `src/main/` | Kotlin: processes, library calls, Compose and Jewel windows from the IDE's own copy |

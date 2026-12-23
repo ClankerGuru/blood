@@ -4,7 +4,6 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Calls the real library. What it makes of Blood's output is tested in core/summary_tests.blood. */
@@ -23,8 +22,8 @@ class CoreTest {
         assertTrue(core.summarize("check", 1, long)!!.message.length > 9000)
     }
 
-    @Test fun `an unknown command has no summary and empty text is no problem`() {
-        assertNull(core.summarize("bench", 0, ""))
+    @Test fun `any other command is summed up too and empty text is no problem`() {
+        assertEquals("Finished", core.summarize("bench", 0, "")!!.headline)
         assertFalse(core.isProblem(""))
         assertTrue(core.isProblem(refusal))
     }

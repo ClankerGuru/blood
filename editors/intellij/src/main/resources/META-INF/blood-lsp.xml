@@ -3,4 +3,9 @@
     <extensions defaultExtensionNs="com.intellij">
         <platform.lsp.integrationProvider implementation="blood.intellij.BloodLspProvider"/>
     </extensions>
+    <actions>
+        <action id="Blood.RestartServer" class="blood.intellij.RestartServer" text="Restart Language Server">
+            <add-to-group group-id="Blood.Menu" anchor="last"/>
+        </action>
+    </actions>
 </idea-plugin>

@@ -1,9 +1,9 @@
 package blood.intellij
 
 import java.nio.file.Path
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Compares the plugin with the `blood` on this machine. */
@@ -55,6 +55,48 @@ class UsageTest {
         assertEquals(emptyList(), core.tested("ok listed=0"))
         val one = core.tested("{\"choices\":[{\"name\":\"a.b\",\"observation\":{\"stop\":\"Failed\",\"detail\":\"blood failure: no (a.blood:3)\\nmore\"}}]}").single()
         assertEquals(Triple("failed", "a.blood", 3), Triple(one.outcome, one.file, one.line))
-        assertNull(core.summarize("map", 0, ""))
+        assertEquals("0 lint findings", core.summarize("lint", 0, "ok: 0 lint findings\n")!!.headline)
+    }
+
+    @Test fun `the name at the caret`() {
+        val text = "std.sys.Stdio.write_out(greet(1))"
+        assertEquals("std.sys.Stdio", Sources.nameAt(text, 10))
+        assertEquals("std.sys.Stdio.write_out", Sources.nameAt(text, 23))
+        assertEquals("greet", Sources.nameAt(text, 24))
+        assertEquals(null, Sources.nameAt(text, 30))
+        assertEquals(null, Sources.nameAt("", 0))
+    }
+
+    @Test fun `topics, packages and versions as this Blood lists them`() {
+        val topics = Guide.topics(blood("guide", "list"))
+        assertTrue("std" in topics.map { it.first } && topics.size > 10, "$topics")
+        val known = AddPackageDialog.known(blood("guide", "packages")).map { it.name }
+        assertTrue(known.containsAll(listOf("csv", "http", "http.tls", "ui")), "$known")
+        assertTrue(Installed.read(blood("toolchain", "list")).any { it.default })
+        assertEquals(listOf(Installed("0.0.18", false, false), Installed("0.0.19", true, true)), Installed.read("  0.0.18\n* 0.0.19 (default)\n"))
+    }
+
+    @Test fun `every pkg subcommand is one the Packages tab runs`() {
+        val listed = arguments.first { it.verb == "pkg" }.value.split('|').toSet()
+        assertEquals(setOf("add", "remove", "update", "lock", "fetch", "why", "info"), listed)
+    }
+
+    @Test fun `the Add Package dialog has a control for every option of pkg`() {
+        val listed = blood("pkg", "--help").lines().first { it.startsWith("flags: ") }
+        val flags = Regex("--[a-z-]+").findAll(listed).map { it.value }.toSet()
+        val dialog = File("src/main/kotlin/blood/intellij/AddPackageDialog.kt").readText()
+        // Tag, branch and revision are the choices of one box.
+        val offered = Regex("\"(--[a-z-]+)\"").findAll(dialog).map { it.groupValues[1] }.toSet() + setOf("--tag", "--branch", "--rev")
+        assertEquals(flags, offered)
+    }
+
+    @Test fun `grants through the library`() {
+        val grant = "Grant { via: [\"http\", \"tls\"], caps: [.Fs] }"
+        val asked = core.approval("pkg: authority approval required (no files modified)\n  direct dependency 'http' requires caps: [.Fs]\n    flags:    --caps Fs\n    grants:   $grant\n")!!
+        assertEquals(Approval("--caps Fs", grant, listOf("direct dependency 'http' requires caps: [.Fs]")), asked)
+        val added = core.addGrants("Workspace { members: [\"a\"] }", asked.grants)!!
+        assertTrue(grant in added)
+        assertTrue("http" !in core.dropGrants(added, "http")!!)
+        assertEquals(listOf(Dependency("csv", "Blood", false)), core.dependencies("Package { name: \"a\", deps: [Dep { name: \"csv\", source: .Blood }] }"))
     }
 }

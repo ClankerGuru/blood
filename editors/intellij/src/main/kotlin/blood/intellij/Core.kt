@@ -26,6 +26,12 @@ data class Tested(
     val file: String, val line: Int, val column: Int,
 )
 
+/** One dependency of a package; [source] is worded for people. */
+data class Dependency(val name: String, val source: String, val forTests: Boolean)
+
+/** What `blood pkg add` wants allowed first: see `Approval` in core/packages.blood. */
+data class Approval(val flags: String, val grants: String, val wants: List<String>)
+
 /** The plugin's logic, written in Blood: editors/intellij/core. */
 class Core(path: Path) {
     private val library = BloodLibrary(path)
@@ -38,13 +44,17 @@ class Core(path: Path) {
         library.function("blood_intellij_state_types", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val arguments = library.function("blood_intellij_arguments", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val tested = library.function("blood_intellij_tested", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
+    private val dependencies = library.function("blood_intellij_dependencies", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
+    private val approval = library.function("blood_intellij_approval", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
+    private val grants =
+        library.function("blood_intellij_grants", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, JAVA_BOOLEAN, ADDRESS, JAVA_LONG)
     private val isProblem = library.function("blood_intellij_is_problem", JAVA_BOOLEAN, ADDRESS, JAVA_LONG)
 
     /** Reads the [output] of `blood [verb]`; null when the core cannot. */
     fun summarize(verb: String, exit: Int, output: String): Summary? = Arena.ofConfined().use { arena ->
         val text = arena.text(output)
         val record = library.record(arena) { out, size ->
-            summarize.invokeWithArguments(VERBS.indexOf(verb), exit, text, text.byteSize(), out, size) as Int
+            summarize.invokeWithArguments(VERBS.indexOf(verb).let { if (it < 0) VERBS.size else it }, exit, text, text.byteSize(), out, size) as Int
         } ?: return null
         val (headline, message, file, line, column) = record.split("\n")
         Summary(headline, message, file, line.toIntOrNull() ?: 0, column.toIntOrNull() ?: 0)
@@ -87,6 +97,24 @@ class Core(path: Path) {
         Tested(it[0], it[1], it[2] == "1", it[3], it[4], it[5], it[6], it[7].toInt(), it[8].toInt())
     }
 
+    /** The dependencies a package.blood lists. */
+    fun dependencies(manifest: String): List<Dependency> = fields(dependencies, manifest, 3).map { (name, source, test) -> Dependency(name, source, test == "1") }
+
+    /** What the [output] of `blood pkg add` asks to be allowed, or null. */
+    fun approval(output: String): Approval? = fields(approval, output, 3).firstOrNull()?.let { (flags, grants, wants) -> Approval(flags, grants, wants.lines()) }
+
+    /** A manifest with [grants], one per line, added; null when they are there already. */
+    fun addGrants(manifest: String, grants: String): String? = editGrants(manifest, grants, true)
+
+    /** A manifest without the grants that start at the dependency [name]; null when there are none. */
+    fun dropGrants(manifest: String, name: String): String? = editGrants(manifest, name, false)
+
+    private fun editGrants(manifest: String, change: String, add: Boolean): String? = Arena.ofConfined().use { arena ->
+        val text = arena.text(manifest)
+        val what = arena.text(change)
+        library.record(arena) { out, size -> grants.invokeWithArguments(text, text.byteSize(), what, what.byteSize(), add, out, size) as Int }
+    }
+
     // Records of [count] fields, each ended by a NUL.
     private fun fields(function: MethodHandle, input: String, count: Int): List<List<String>> = Arena.ofConfined().use { arena ->
         val text = arena.text(input)
@@ -103,6 +131,7 @@ class Core(path: Path) {
     }
 
     companion object {
+        // By wire code; every other verb has the next one.
         private val VERBS = listOf("check", "test", "run")
 
         /** Null where the library does not load: it is built for Apple silicon only. */

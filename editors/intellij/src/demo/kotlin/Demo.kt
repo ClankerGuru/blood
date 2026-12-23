@@ -67,6 +67,11 @@ class Demo : ProjectActivity {
     override suspend fun execute(project: Project) {
         // Projects the demo itself makes open windows of their own.
         if (!started.compareAndSet(false, true)) return
+        Thread {
+            Thread.sleep(100_000)
+            note("TOO SLOW, the UI thread is at " + Thread.getAllStackTraces().entries.first { it.key.name.startsWith("AWT-EventQueue") }.value.take(25).joinToString("\n  "))
+            Runtime.getRuntime().halt(4)
+        }.apply { isDaemon = true }.start()
         try {
             delay(3000)
             ui {
@@ -78,8 +83,12 @@ class Demo : ProjectActivity {
                 "colors" to ::colors, "structure" to ::structure, "hover" to ::hover, "goto" to ::goTo,
                 "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage, "state" to ::keptState, "pictures" to ::pictures,
                 "wizard" to ::wizard, "runs" to ::runs, "options" to ::options,
+                "init" to ::init, "tabs" to ::tabs, "packages" to ::packages, "menus" to ::menus,
             )
             for (part in System.getProperty("blood.demo.parts").split(",")) parts.getValue(part)(project)
+            val log = com.intellij.openapi.application.PathManager.getLogDir().resolve("idea.log").toFile().readText().substringAfterLast("IDE STARTED")
+            val severe = log.lines().filter { " SEVERE - " in it }
+            note("severe log lines: ${severe.size}" + severe.take(3).joinToString("") { "\n  " + it.take(260) })
         } catch (e: Throwable) {
             note("FAILED " + e.stackTraceToString().lines().take(8).joinToString("\n"))
             modal { dialog()?.let { d -> note("dialog holds " + all(d).filter { it.isShowing }.map(::described)) } }
@@ -160,15 +169,10 @@ class Demo : ProjectActivity {
         delay(2000)
         note("version: ${commands.version}")
         shot(project, "panel")
-        for ((button, x) in listOf("check" to 48, "test" to 128, "run" to 208)) {
-            val before = commands.status
-            click(project, x)
-            waitFor("blood $button to start") { commands.phase == Phase.RUNNING || commands.status != before }
-            waitFor("blood $button to end") { commands.phase != Phase.RUNNING }
-            delay(1000)
-            note("$button: ${commands.phase}, ${commands.status}, first error ${commands.problem}")
-            shot(project, "panel-$button")
-        }
+        clicked(project, "Check")
+        ended(commands.code)
+        note("check: ${commands.code.phase}, ${commands.code.status}, first error ${commands.code.problem}")
+        shot(project, "panel-check")
     }
 
     // The project holds switches.blood, a view with three switches.
@@ -305,11 +309,6 @@ class Demo : ProjectActivity {
         delay(1500)
     }
 
-    // A press on the button row, sent as mouse events to the Compose panel.
-    private suspend fun click(project: Project, x: Int) = ui {
-        mouse(ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.contentManager.contents.first().component, Point(x, BUTTON_Y))
-    }
-
     private fun mouse(content: Component, at: Point) {
         val target = SwingUtilities.getDeepestComponentAt(content, at.x, at.y)
         val local = SwingUtilities.convertPoint(content, at, target)
@@ -401,6 +400,190 @@ class Demo : ProjectActivity {
     private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { block() }
 
     private fun note(text: String) = log.appendText(text + "\n")
+
+    // A folder with a lone Blood file becomes a workspace, then gets a package and a file.
+    private suspend fun init(project: Project) {
+        open(project, "notes.blood")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.activate(null) }
+        delay(2000)
+        shot(project, "init-banner")
+        clicked(project, "Initialize Blood Project…")
+        waitFor("the dialog") { modal { dialog()?.title == "Initialize Blood Project" } }
+        delay(800)
+        modal { all(dialog()!!).filterIsInstance<javax.swing.JRadioButton>().first { it.text == "Workspace" || it.text.startsWith("Workspace") }.doClick() }
+        shot(project, "init-dialog")
+        modal { all(dialog()!!).filterIsInstance<JButton>().first { it.text == "OK" }.doClick() }
+        delay(3000)
+        note("made: " + tree(project))
+        val folder = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(java.nio.file.Path.of(project.basePath!!))!!
+        for ((id, title, name) in listOf(Triple("Blood.NewPackage", "New Blood Package", "shop"), Triple("Blood.NewFile", "New Blood File", "extra"))) {
+            val at = if (name == "extra") folder.findChild("shop")!! else folder
+            val context = com.intellij.openapi.actionSystem.impl.SimpleDataContext.builder()
+                .add(com.intellij.openapi.actionSystem.CommonDataKeys.PROJECT, project).add(com.intellij.openapi.actionSystem.CommonDataKeys.VIRTUAL_FILE, at).build()
+            ApplicationManagerEx.getApplicationEx().invokeLater({
+                val action = ActionManager.getInstance().getAction(id)
+                action.actionPerformed(com.intellij.openapi.actionSystem.AnActionEvent.createEvent(action, context, null, "", com.intellij.openapi.actionSystem.ActionUiKind.NONE, null))
+            }, ModalityState.nonModal())
+            waitFor(title) { modal { dialog()?.title == title } }
+            delay(600)
+            modal { all(dialog()!!).filterIsInstance<javax.swing.JTextField>().first().text = name }
+            delay(300)
+            modal { all(dialog()!!).filterIsInstance<JButton>().first { it.text == "OK" }.doClick() }
+            delay(2500)
+            folder.refresh(false, true)
+        }
+        note("then: " + tree(project))
+        note("workspace.blood: " + File(project.basePath, "workspace.blood").readText())
+        note("extra.blood: " + File(project.basePath, "shop/extra.blood").readText().trim())
+        val run = project.service<Commands>().code
+        done(project, run, "Check")
+        shot(project, "init-made")
+    }
+
+    private fun tree(project: Project) = File(project.basePath!!).let { root ->
+        root.walk().onEnter { it == root || !it.name.startsWith(".") }.filter { it.isFile }.map { it.relativeTo(root).path }.sorted().toList()
+    }
+
+    // Each tab of the Blood window, its buttons pressed with the mouse.
+    private suspend fun tabs(project: Project) {
+        val commands = project.service<Commands>()
+        open(project, "main.blood")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.activate(null) }
+        waitFor("the version") { commands.version.isNotEmpty() }
+        delay(2000)
+        tab(project, "Code")
+        for (button in listOf("Check", "Lint", "Build", "Find dead code", "Outline", "Hot spots", "Reload into the store")) done(project, commands.code, button)
+        done(project, commands.code, "Fix lint findings…")
+        shot(project, "tab-code")
+        done(project, commands.code, "Apply these fixes")
+        delay(1000)
+        note("clones left: " + ui { editor(project)!!.document.text.split(".clone()").size - 1 })
+        clicked(project, "Test failures again")
+        waitFor("the run") { ui { RunContentManager.getInstance(project).selectedContent?.processHandler?.isProcessTerminated == true } }
+        note("failures again: " + ui { RunContentManager.getInstance(project).selectedContent!!.displayName })
+        delay(1000)
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Run")!!.hide() }
+        tab(project, "Toolchain")
+        for (button in listOf("Daemon status", "Prune…", "Check for updates")) done(project, commands.toolchain, button)
+        shot(project, "tab-toolchain")
+        tab(project, "Guide")
+        delay(2500)
+        shot(project, "tab-guide")
+        // The list's second row and on, by keyboard: down to `language`, which is Markdown.
+        ui {
+            val content = ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.contentManager.selectedContent!!.component
+            mouse(content, Point(60, 26))
+        }
+        delay(700)
+        ui {
+            val content = ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.contentManager.selectedContent!!.component
+            mouse(content, Point(60, 26 + 24 + 24 * 3))
+        }
+        delay(2000)
+        shot(project, "tab-guide-topic")
+    }
+
+    // A package that asks for permissions is added, looked at and removed again.
+    private suspend fun packages(project: Project) {
+        val run = project.service<Commands>().packages
+        open(project, "package.blood")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.activate(null) }
+        delay(2000)
+        tab(project, "Packages")
+        for (wanted in listOf("csv", "http")) {
+            clicked(project, "Add…")
+            waitFor("the dialog") { modal { dialog()?.title == "Add Package" } }
+            delay(800)
+            modal {
+                val names = all(dialog()!!).filterIsInstance<javax.swing.JComboBox<*>>().first { it.itemCount > 20 }
+                names.selectedIndex = (0 until names.itemCount).first { names.getItemAt(it).toString().startsWith("$wanted —") }
+            }
+            if (wanted == "csv") shot(project, "packages-add")
+            modal { all(dialog()!!).filterIsInstance<JButton>().first { it.text == "Add" }.doClick() }
+            ended(run)
+            note("add $wanted: ${run.phase} ${run.status}, next '${run.next?.label}'")
+            if (wanted == "csv") { done(project, run, "Add it"); continue }
+            shot(project, "packages-asks")
+            clicked(project, "Review…")
+            waitFor("the question") { modal { dialog() != null } }
+            delay(800)
+            shot(project, "packages-allow")
+            modal { all(dialog()!!).filterIsInstance<JButton>().first { it.text == "Allow and Add" }.doClick() }
+            ended(run)
+            note("allowed: ${run.phase} ${run.status}")
+        }
+        delay(1500)
+        note("package.blood: " + File(project.basePath, "package.blood").readText())
+        for (button in listOf("Why", "Info", "Lock", "Fetch", "Update…")) done(project, run, button)
+        shot(project, "packages")
+        // The second package's, which is http's.
+        clicked(project, "Remove…", last = true)
+        waitFor("the question") { modal { dialog() != null } }
+        modal { all(dialog()!!).filterIsInstance<JButton>().first { it.text == "Remove" }.doClick() }
+        ended(run)
+        note("removed: ${run.phase} ${run.status}; package.blood: " + File(project.basePath, "package.blood").readText())
+    }
+
+    // The Blood menu of the editor, on the name at the caret.
+    private suspend fun menus(project: Project) {
+        val run = project.service<Commands>().code
+        open(project, "main.blood")
+        for (id in listOf("ShowSource", "ShowDocs", "ShowCallers", "ShowExpanded", "CheckFile", "LintFile", "OutlineFile")) {
+            ui { val e = editor(project)!!; e.caretModel.moveToOffset(e.document.text.indexOf("greet(") + 2); act(e, "Blood.$id") }
+            ended(run)
+            note("$id: ${run.status}; ${run.output.lines.take(4)}")
+            if (id != "ShowCallers") continue
+            shot(project, "menu-callers")
+            clicked(project, "main.blood:11", part = true)
+            delay(800)
+            note("caret line after a click on main.blood:11: " + ui { editor(project)!!.caretModel.logicalPosition.line + 1 })
+        }
+        for ((group, place) in listOf("Blood.Editor" to "EditorPopup", "Blood.Files" to "ProjectViewPopup", "Blood.Menu" to "MainMenu", "Blood.New" to "NewGroup")) {
+            val menu = ActionManager.getInstance().getAction(group) as com.intellij.openapi.actionSystem.DefaultActionGroup
+            note("$place: " + ui { menu.getChildren(ActionManager.getInstance()).map { it.templateText } })
+        }
+    }
+
+    private suspend fun tab(project: Project, name: String) {
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.contentManager.let { m -> m.setSelectedContent(m.contents.first { it.displayName == name }) } }
+        delay(1200)
+    }
+
+    private suspend fun done(project: Project, run: blood.intellij.Runner, button: String) {
+        clicked(project, button)
+        ended(run)
+        note("$button: ${run.phase}, ${run.status}, next '${run.next?.label}', ${run.output.lines.size} lines")
+    }
+
+    private suspend fun ended(run: blood.intellij.Runner) {
+        delay(300)
+        waitFor("the command to end") { ui { run.phase != Phase.RUNNING } }
+        delay(700)
+    }
+
+    // Finds a Compose control by the text it tells screen readers, and presses it.
+    private suspend fun clicked(project: Project, text: String, last: Boolean = false, part: Boolean = false) = ui {
+        val content = ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.contentManager.selectedContent!!.component
+        val found = ArrayList<java.awt.Rectangle>()
+        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        fun visit(c: javax.accessibility.Accessible, depth: Int) {
+            if (seen.size > 4000 || !seen.add(c)) return
+            val context = c.accessibleContext ?: return
+            val at = context.accessibleComponent
+            val name = context.accessibleName.orEmpty()
+            if (at != null && name == text) runCatching { found.add(java.awt.Rectangle(at.locationOnScreen, at.size)) }
+            if (at != null && part && text in name) runCatching {
+                val letter = context.accessibleText.getCharacterBounds(name.indexOf(text) + 2)
+                found.add(letter.apply { translate(at.locationOnScreen.x, at.locationOnScreen.y) })
+            }
+            if (depth < 60) for (i in 0 until context.accessibleChildrenCount) context.getAccessibleChild(i)?.let { visit(it, depth + 1) }
+        }
+        for (c in all(content)) (c as? javax.accessibility.Accessible)?.let { visit(it, 0) }
+        val box = (if (last) found.maxByOrNull { it.y } else found.minByOrNull { it.width * it.height }) ?: return@ui note("no control '$text'")
+        val origin = content.locationOnScreen
+        // Posted, because a button may open a dialog that holds the UI thread.
+        ApplicationManagerEx.getApplicationEx().invokeLater({ mouse(content, Point(box.x - origin.x + minOf(box.width / 2, 40), box.y - origin.y + box.height / 2)) }, ModalityState.nonModal())
+    }
 
     // Gutter icons, a test run in the tree, a failed one opened from there, and `run` with a clickable place.
     private suspend fun runs(project: Project) {
@@ -518,6 +701,5 @@ class Demo : ProjectActivity {
 
     private companion object {
         val started = java.util.concurrent.atomic.AtomicBoolean()
-        const val BUTTON_Y = 82
     }
 }
