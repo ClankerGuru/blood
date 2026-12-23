@@ -94,3 +94,37 @@ pub fn stage(text: str, symbols: str) -> Option<Staged> {
     }
     .Some(Staged { name: move package, paths: move paths, manifest: move manifest })
 }
+
+/// Adds the folder `member` to the `members` of the workspace manifest `text`. `.None` when `text`
+/// is not a workspace's, or when an entry (`app`, `pkg/*` or `pkg/**`) covers the folder already.
+pub fn add_member(text: str, member: str) -> Option<str> {
+    let all = tokens(text)
+    let .Some(top) = after(text, all, 0, all.len(), 0, ["Workspace", "{"]) else { return .None }
+    let end = closing(text, all, top)
+    let .Some(first) = after(text, all, top, end, 0, ["members", ":", "["]) else {
+        let at = all[top - 1].end
+        return .Some("${text[0..at]}\n    members: [\"${member}\"]${text[at..text.len()]}")
+    }
+    let last = closing(text, all, first)
+    if last >= all.len() { return .None }
+    for i in first..last {
+        if string_at(text, all, i) is .Some(entry) { if covers(entry, member) { return .None } }
+    }
+    if first == last {
+        let at = all[first - 1].end
+        return .Some("${text[0..at]}\"${member}\"${text[at..text.len()]}")
+    }
+    // After the last entry, whose comma may be there already.
+    let tail = all[last - 1]
+    let comma: str = if text[tail.at..tail.end] == "," { "" } else { "," }
+    .Some("${text[0..tail.end]}${comma} \"${member}\"${text[tail.end..text.len()]}")
+}
+
+/// Whether the workspace entry `entry` names the folder `member`, directly or as a pattern.
+priv fn covers(entry: str, member: str) -> bool {
+    if entry == member { return true }
+    if entry.ends_with("/**") { return member.starts_with(entry[0..entry.len() - 2]) }
+    if !entry.ends_with("/*") { return false }
+    let folder = entry[0..entry.len() - 1]
+    member.starts_with(folder) && !member[folder.len()..member.len()].contains("/")
+}

@@ -19,6 +19,22 @@
                     factoryClass="blood.intellij.BloodWindowFactory"/>
         <toolWindow id="Blood Preview" anchor="right" icon="AllIcons.Actions.Preview"
                     factoryClass="blood.intellij.PreviewWindowFactory"/>
+        <newProjectWizard.generator implementation="blood.intellij.BloodNewProjectWizard"/>
+        <notificationGroup id="Blood" displayType="BALLOON"/>
         <!--demo-->
     </extensions>
+
+    <actions>
+        <group id="Blood.New">
+            <action id="Blood.NewFile" class="blood.intellij.NewFileAction" text="Blood File" icon="/icons/blood.svg"/>
+            <action id="Blood.NewPackage" class="blood.intellij.NewPackageAction" text="Blood Package"
+                    description="Create a package with blood new" icon="/icons/blood.svg"/>
+            <add-to-group group-id="NewGroup" anchor="last"/>
+        </group>
+        <group id="Blood.Menu" text="Blood" popup="true" icon="/icons/blood.svg">
+            <action id="Blood.Initialize" class="blood.intellij.InitializeAction" text="Initialize Blood Project…"
+                    description="Create a package or workspace in this folder with blood new"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </group>
+    </actions>
 </idea-plugin>

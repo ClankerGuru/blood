@@ -14,6 +14,8 @@ Runs on IntelliJ 2026.3 (build 263) or newer, with Blood installed on `PATH` or 
 | Errors with their message | `blood lsp` | [error](docs/error.png) |
 | Hover, go to definition, folding | `blood lsp` | [hover](docs/hover.png) |
 | Structure view | `blood lsp` | [structure](docs/structure.png) |
+| **New Project > Blood**: an application, a library or a workspace with a first package | `blood new` | [dialog](docs/wizard.png), [the project](docs/wizard-made.png) |
+| **New > Blood Package**, **Blood File**; **Tools > Blood > Initialize Blood Project** for a folder that has none | `blood new`, which never overwrites a file | |
 | **Blood** tool window: Check, Test, Run, Stop | `core/` reads the output, Compose draws it | [check](docs/panel-check.png) |
 | **Blood Preview** tool window: the view, live | `preview/` and Compose | [drawn](docs/preview.png), [clicked](docs/preview-clicked.png), [saved](docs/preview-saved.png), [refused](docs/preview-error.png) |
 

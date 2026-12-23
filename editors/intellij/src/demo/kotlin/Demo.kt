@@ -10,7 +10,11 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.ide.GeneralSettings
+import com.intellij.openapi.actionSystem.impl.ActionButtonWithText
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.ex.ApplicationManagerEx
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
@@ -21,6 +25,7 @@ import com.intellij.openapi.editor.impl.DocumentMarkupModel
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.wm.ToolWindowManager
@@ -40,6 +45,9 @@ import java.awt.image.BufferedImage
 import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
+import javax.swing.JButton
+import javax.swing.JDialog
+import javax.swing.JList
 import javax.swing.JTree
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +64,8 @@ class Demo : ProjectActivity {
     private val log = File(out, "demo.log").apply { writeText("") }
 
     override suspend fun execute(project: Project) {
+        // Projects the demo itself makes open windows of their own.
+        if (!started.compareAndSet(false, true)) return
         try {
             delay(3000)
             ui {
@@ -66,11 +76,17 @@ class Demo : ProjectActivity {
             val parts = mapOf<String, suspend (Project) -> Unit>(
                 "colors" to ::colors, "structure" to ::structure, "hover" to ::hover, "goto" to ::goTo,
                 "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage, "state" to ::keptState, "pictures" to ::pictures,
+                "wizard" to ::wizard,
             )
             for (part in System.getProperty("blood.demo.parts").split(",")) parts.getValue(part)(project)
         } catch (e: Throwable) {
-            note("FAILED " + e.stackTraceToString())
+            note("FAILED " + e.stackTraceToString().lines().take(8).joinToString("\n"))
+            modal { dialog()?.let { d -> note("dialog holds " + all(d).filter { it.isShowing }.map(::described)) } }
+            runCatching { shot(project, "failed") }
         } finally {
+            modal { Window.getWindows().filterIsInstance<JDialog>().forEach { it.dispose() } }
+            // A sandbox that will not end by itself: this is a process of the demo's own.
+            Thread { Thread.sleep(15_000); Runtime.getRuntime().halt(3) }.apply { isDaemon = true }.start()
             // Later, so this activity has ended when the IDE waits for its activities.
             ApplicationManagerEx.getApplicationEx().let { it.invokeLater { it.exit(true, true) } }
         }
@@ -381,11 +397,72 @@ class Demo : ProjectActivity {
         note("gave up waiting for $what")
     }
 
-    private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT) { block() }
+    private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { block() }
 
     private fun note(text: String) = log.appendText(text + "\n")
 
+    // File > New > Project, filled in and confirmed twice: an application, then a workspace.
+    private suspend fun wizard(project: Project) {
+        GeneralSettings.getInstance().confirmOpenNewProject = GeneralSettings.OPEN_PROJECT_NEW_WINDOW
+        for ((kind, folder) in listOf("Application" to "hello-blood", "Workspace" to "shelf")) {
+            ApplicationManagerEx.getApplicationEx().invokeLater {
+                val frame = WindowManager.getInstance().getFrame(project)!!
+                ActionUtil.invokeAction(ActionManager.getInstance().getAction("NewProject"), com.intellij.openapi.actionSystem.impl.SimpleDataContext.getProjectContext(project), "demo", null, null)
+                frame.repaint()
+            }
+            waitFor("the New Project dialog") { modal { dialog() != null } }
+            delay(3000)
+            modal {
+                val list = all(dialog()!!).filterIsInstance<JList<*>>().first { l -> (0 until l.model.size).any { presentation(l, it) == "Blood" } }
+                note("generators: " + (0 until list.model.size).map { presentation(list, it) })
+                list.selectedIndex = (0 until list.model.size).first { presentation(list, it) == "Blood" }
+            }
+            delay(1500)
+            modal {
+                val fields = all(dialog()!!).filterIsInstance<javax.swing.JTextField>().filter { it.isShowing }
+                note("fields: " + fields.map { it.text })
+                fields[1].text = folder
+                fields[2].text = out.path
+                if (kind == "Application") all(dialog()!!).filterIsInstance<javax.swing.JCheckBox>().first { it.isShowing }.doClick()
+            }
+            modal { all(dialog()!!).filterIsInstance<ActionButtonWithText>().first { it.presentation.text == kind }.click() }
+            delay(1500)
+            shot(project, "wizard-${kind.lowercase()}")
+            modal { all(dialog()!!).filterIsInstance<JButton>().first { it.text == "Create" }.doClick() }
+            waitFor("the new project") { ui { ProjectManager.getInstance().openProjects.any { it.name == folder } } }
+            val made = ui { ProjectManager.getInstance().openProjects.firstOrNull { it.name == folder } } ?: return note("dialog still open: ${modal { dialog() != null }}")
+            waitFor("its file") { ui { FileEditorManager.getInstance(made).selectedTextEditor != null } }
+            delay(5000)
+            note("$folder: " + File(out, folder).walk().filter { it.isFile && ".idea" !in it.path && ".blood/" !in it.path && ".git/" !in it.path }.map { it.relativeTo(File(out, folder)).path }.sorted().toList())
+            note("$folder: open ${ui { FileEditorManager.getInstance(made).selectedFiles.map { it.path.removePrefix(out.path) } }}, modules ${com.intellij.openapi.module.ModuleManager.getInstance(made).modules.map { it.name }}")
+            ui { WindowManager.getInstance().getFrame(made)!!.setSize(1200, 700) }
+            delay(1500)
+            shot(made, "wizard-${kind.lowercase()}-made")
+        }
+        note("workspace.blood: " + File(out, "shelf/workspace.blood").readText())
+    }
+
+    private fun described(c: Component) = c.javaClass.simpleName + when (c) {
+        is JList<*> -> (0 until c.model.size).map { presentation(c, it) }.toString()
+        is javax.swing.text.JTextComponent -> "'${c.text}'"
+        is javax.swing.AbstractButton -> "'${c.text}'"
+        is javax.swing.JLabel -> "'${c.text}'"
+        else -> ""
+    }
+
+    private fun dialog() = Window.getWindows().filterIsInstance<JDialog>().firstOrNull { it.isShowing && it.isModal }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun presentation(list: JList<*>, i: Int): String = list.model.getElementAt(i).let { e ->
+        val shown = (list as JList<Any?>).cellRenderer.getListCellRendererComponent(list, e, i, false, false)
+        all(shown).firstNotNullOfOrNull { (it as? javax.swing.JLabel)?.text ?: (it as? com.intellij.ui.SimpleColoredComponent)?.getCharSequence(false)?.toString()?.ifEmpty { null } } ?: e.toString()
+    }
+
+    // On the UI thread even while a dialog holds it.
+    private suspend fun <T> modal(block: () -> T): T = withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { block() }
+
     private companion object {
+        val started = java.util.concurrent.atomic.AtomicBoolean()
         const val BUTTON_Y = 82
     }
 }

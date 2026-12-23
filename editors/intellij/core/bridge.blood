@@ -24,6 +24,16 @@ pub fn blood_intellij_stage(manifest: [u8], mut out: [u8]) -> u32 {
     write("${record}${s.manifest}", mut out)
 }
 
+/// Writes the workspace manifest `manifest` with the folder `member` added into `out`. Sizes work as
+/// in `blood_intellij_summarize`; 0 means there is nothing to add or `manifest` is not a workspace's.
+@export("blood_intellij_add_member")
+pub fn blood_intellij_add_member(manifest: [u8], member: [u8], mut out: [u8]) -> u32 {
+    let text = try { std.text.from_utf8_slice(manifest)? } catch { std.Malformed => return 0 }
+    let folder = try { std.text.from_utf8_slice(member)? } catch { std.Malformed => return 0 }
+    let .Some(added) = add_member(text, folder) else { return 0 }
+    write(added, mut out)
+}
+
 /// Lists the types whose values make up the state of the view in namespace `home`, one full name per
 /// line, `Model` first. `sources` is the package's files with a NUL between them. Sizes work as in
 /// `blood_intellij_summarize`; 0 means there is no `Model` or that its state cannot be carried over.

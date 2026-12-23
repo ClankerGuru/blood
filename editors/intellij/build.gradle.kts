@@ -111,6 +111,6 @@ tasks.runIde {
     if (demoOut != null) {
         val parts = providers.gradleProperty("demoParts").getOrElse("colors,structure,hover,goto,error,panel")
         jvmArgs("-Dblood.demo.out=$demoOut", "-Dblood.demo.parts=$parts", "-Dblood.demo.lone=${repo.resolve("tools/ui-preview/switches.blood")}")
-        timeout.set(Duration.ofMinutes(5))
+        timeout.set(Duration.ofMinutes(3))
     }
 }

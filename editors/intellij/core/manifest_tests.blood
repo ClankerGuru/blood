@@ -39,3 +39,18 @@ test "text that is not a manifest is refused" {
     assert stage("Package {}", SYMBOLS) is .None
     assert stage("Workspace { members: [] }", SYMBOLS) is .None
 }
+
+test "a new package joins its workspace once" {
+    assert add_member("Workspace {\n    members: []\n}\n", "app") == .Some("Workspace {\n    members: [\"app\"]\n}\n")
+    assert add_member("Workspace { members: [\"a\"] }", "b") == .Some("Workspace { members: [\"a\", \"b\"] }")
+    assert add_member("Workspace { members: [\"a\",] }", "b") == .Some("Workspace { members: [\"a\", \"b\"] }")
+    assert add_member("Workspace {}", "b") == .Some("Workspace {\n    members: [\"b\"]}")
+    assert add_member("Workspace { members: [\"a\"] }", "a") is .None
+}
+
+test "a pattern that covers the new package is enough" {
+    assert add_member("Workspace { members: [\"pkg/*\"] }", "pkg/a") is .None
+    assert add_member("Workspace { members: [\"pkg/**\"] }", "pkg/a/b") is .None
+    assert add_member("Workspace { members: [\"pkg/*\"] }", "pkg/a/b") == .Some("Workspace { members: [\"pkg/*\", \"pkg/a/b\"] }")
+    assert add_member("Package { name: \"a\" }", "b") is .None
+}

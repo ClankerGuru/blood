@@ -20,6 +20,8 @@ class Core(path: Path) {
     private val summarize =
         library.function("blood_intellij_summarize", JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val stage = library.function("blood_intellij_stage", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
+    private val addMember =
+        library.function("blood_intellij_add_member", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val stateTypes =
         library.function("blood_intellij_state_types", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val isProblem = library.function("blood_intellij_is_problem", JAVA_BOOLEAN, ADDRESS, JAVA_LONG)
@@ -41,6 +43,15 @@ class Core(path: Path) {
         val lines = record.split("\n")
         val paths = lines.drop(2).take(lines[1].toInt())
         StagedManifest(lines[0], paths, lines.drop(2 + paths.size).joinToString("\n"))
+    }
+
+    /** A workspace.blood with the folder [member] added, or null when it is covered already. */
+    fun addMember(manifest: String, member: String): String? = Arena.ofConfined().use { arena ->
+        val text = arena.text(manifest)
+        val folder = arena.text(member)
+        library.record(arena) { out, size ->
+            addMember.invokeWithArguments(text, text.byteSize(), folder, folder.byteSize(), out, size) as Int
+        }
     }
 
     /** The types that need a Json encoding to carry a view's `Model` over, or null when that cannot be done. */
