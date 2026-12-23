@@ -6,6 +6,7 @@ import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.ValueLayout.JAVA_BOOLEAN
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
+import java.lang.invoke.MethodHandle
 import java.nio.file.Path
 
 /** What a finished command came to: a headline and the first error with its place, if any. */
@@ -13,6 +14,17 @@ data class Summary(val headline: String, val message: String, val file: String, 
 
 /** A package's name, the folders of its path dependencies, and its manifest with the preview's needs added. */
 data class StagedManifest(val name: String, val paths: List<String>, val manifest: String)
+
+/** One argument of a verb, as Blood's own usage line names it: see `Argument` in core/usage.blood. */
+data class Argument(
+    val verb: String, val shape: String, val flag: String, val value: String, val many: Boolean, val group: Int, val needs: String,
+)
+
+/** One test of a finished run: see `Tested` in core/report.blood. */
+data class Tested(
+    val name: String, val outcome: String, val cached: Boolean, val message: String, val detail: String, val printed: String,
+    val file: String, val line: Int, val column: Int,
+)
 
 /** The plugin's logic, written in Blood: editors/intellij/core. */
 class Core(path: Path) {
@@ -24,6 +36,8 @@ class Core(path: Path) {
         library.function("blood_intellij_add_member", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val stateTypes =
         library.function("blood_intellij_state_types", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
+    private val arguments = library.function("blood_intellij_arguments", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
+    private val tested = library.function("blood_intellij_tested", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val isProblem = library.function("blood_intellij_is_problem", JAVA_BOOLEAN, ADDRESS, JAVA_LONG)
 
     /** Reads the [output] of `blood [verb]`; null when the core cannot. */
@@ -62,6 +76,26 @@ class Core(path: Path) {
             stateTypes.invokeWithArguments(home, home.byteSize(), text, text.byteSize(), out, size) as Int
         }?.lines()?.filter(String::isNotEmpty)
     }
+
+    /** The arguments of every verb in the text of `blood --help-all`. */
+    fun arguments(help: String): List<Argument> = fields(arguments, help, 7).map { (verb, shape, flag, value, many, group, needs) ->
+        Argument(verb, shape, flag, value, many == "1", group.toInt(), needs)
+    }
+
+    /** The tests in what `blood test --json` printed; none when it is something else. */
+    fun tested(report: String): List<Tested> = fields(tested, report, 9).map {
+        Tested(it[0], it[1], it[2] == "1", it[3], it[4], it[5], it[6], it[7].toInt(), it[8].toInt())
+    }
+
+    // Records of [count] fields, each ended by a NUL.
+    private fun fields(function: MethodHandle, input: String, count: Int): List<List<String>> = Arena.ofConfined().use { arena ->
+        val text = arena.text(input)
+        val record = library.record(arena) { out, size -> function.invokeWithArguments(text, text.byteSize(), out, size) as Int } ?: return emptyList()
+        record.split('\u0000').dropLast(1).chunked(count)
+    }
+
+    private operator fun <T> List<T>.component6() = this[5]
+    private operator fun <T> List<T>.component7() = this[6]
 
     fun isProblem(line: String): Boolean = Arena.ofConfined().use { arena ->
         val text = arena.text(line)

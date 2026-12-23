@@ -16,6 +16,10 @@ Runs on IntelliJ 2026.3 (build 263) or newer, with Blood installed on `PATH` or 
 | Structure view | `blood lsp` | [structure](docs/structure.png) |
 | **New Project > Blood**: an application, a library or a workspace with a first package | `blood new` | [dialog](docs/wizard.png), [the project](docs/wizard-made.png) |
 | **New > Blood Package**, **Blood File**; **Tools > Blood > Initialize Blood Project** for a folder that has none | `blood new`, which never overwrites a file | |
+| Run icons beside `fn main`, tests and `bench_*`, with Trace, Profile, Build and more in their menu; **Run** on files and folders | `blood run`, `test`, `bench`, `build`, `profile` | [gutter](docs/test-tree.png) |
+| A test tree with rerun of failures and a way to the source. Blood reports no time per test, so the tree shows 0 ms | `blood test --json` | [tree](docs/test-tree.png) |
+| **Blood** run configurations for `run`, `test`, `build`, `check`, `lint`, `bench`, `profile`, `map`, `show` and `load`, with a control for each option the installed Blood names in `--help-all` | `core/usage.blood` | [options](docs/run-options.png) |
+| Places such as `main.blood:5:12` are links in the Run window | | |
 | **Blood** tool window: Check, Test, Run, Stop | `core/` reads the output, Compose draws it | [check](docs/panel-check.png) |
 | **Blood Preview** tool window: the view, live | `preview/` and Compose | [drawn](docs/preview.png), [clicked](docs/preview-clicked.png), [saved](docs/preview-saved.png), [refused](docs/preview-error.png) |
 

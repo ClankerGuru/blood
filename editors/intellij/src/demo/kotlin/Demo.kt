@@ -10,6 +10,7 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.execution.ui.RunContentManager
 import com.intellij.ide.GeneralSettings
 import com.intellij.openapi.actionSystem.impl.ActionButtonWithText
 import com.intellij.openapi.application.EDT
@@ -76,7 +77,7 @@ class Demo : ProjectActivity {
             val parts = mapOf<String, suspend (Project) -> Unit>(
                 "colors" to ::colors, "structure" to ::structure, "hover" to ::hover, "goto" to ::goTo,
                 "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage, "state" to ::keptState, "pictures" to ::pictures,
-                "wizard" to ::wizard,
+                "wizard" to ::wizard, "runs" to ::runs, "options" to ::options,
             )
             for (part in System.getProperty("blood.demo.parts").split(",")) parts.getValue(part)(project)
         } catch (e: Throwable) {
@@ -400,6 +401,60 @@ class Demo : ProjectActivity {
     private suspend fun <T> ui(block: () -> T): T = withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { block() }
 
     private fun note(text: String) = log.appendText(text + "\n")
+
+    // Gutter icons, a test run in the tree, a failed one opened from there, and `run` with a clickable place.
+    private suspend fun runs(project: Project) {
+        open(project, "main.blood")
+        waitFor("the gutter icons") { ui { gutter(project).isNotEmpty() } }
+        ui { for ((line, icon) in gutter(project)) note("gutter line $line: ${icon.tooltipText}, menu ${(icon.popupMenuActions as com.intellij.openapi.actionSystem.DefaultActionGroup).getChildren(ActionManager.getInstance()).map { it.templateText }}") }
+        press(project, 0)
+        note("run printed: " + finished(project).trim())
+        shot(project, "runs-main")
+        ui { blood.intellij.BloodRun.launch(project, "test") }
+        finished(project)
+        delay(2500)
+        ui {
+            val view = RunContentManager.getInstance(project).selectedContent!!.executionConsole as com.intellij.execution.testframework.sm.runner.ui.SMTRunnerConsoleView
+            val root = view.resultsViewer.testsRootNode as com.intellij.execution.testframework.sm.runner.SMTestProxy
+            note("tree: " + root.allTests.drop(1).map { "${it.name} ${it.magnitudeInfo}" })
+            val failed = root.allTests.first { it.isLeaf && it.isDefect }
+            val at = failed.getDescriptor(failed.getLocation(project, com.intellij.psi.search.GlobalSearchScope.allScope(project)), view.properties)
+            note("source of '${failed.name}': $at ${(at as? com.intellij.openapi.fileEditor.OpenFileDescriptor)?.offset}")
+        }
+        shot(project, "runs-tests")
+    }
+
+    // The configuration page with the options read from `blood --help-all`.
+    private suspend fun options(project: Project) {
+        open(project, "main.blood")
+        for (verb in listOf("test", "build")) {
+            ApplicationManagerEx.getApplicationEx().invokeLater { blood.intellij.BloodRun.launch(project, verb, edit = true, given = if (verb == "test") mapOf("--seeds" to "20", "--show-output" to "") else mapOf("--emit" to "cdylib", "--release" to "")) }
+            waitFor("the dialog") { modal { dialog() != null } }
+            delay(3000)
+            modal { note("$verb options: " + all(dialog()!!).filter { it.isShowing }.mapNotNull { c -> when (c) { is javax.swing.JCheckBox -> c.text + if (c.isSelected) "=on" else ""; is javax.swing.JLabel -> c.text.takeIf { it.startsWith("-") }; is javax.swing.JComboBox<*> -> "[${c.selectedItem}]"; else -> null } }) }
+            shot(project, "options-$verb")
+            modal { all(dialog()!!).filterIsInstance<JButton>().first { it.text == "Cancel" }.doClick() }
+            delay(1000)
+        }
+    }
+
+    private fun gutter(project: Project): List<Pair<Int, com.intellij.openapi.editor.markup.GutterIconRenderer>> = editor(project)!!.let { e ->
+        DocumentMarkupModel.forDocument(e.document, project, true).allHighlighters
+            .mapNotNull { h -> h.gutterIconRenderer?.let { e.document.getLineNumber(h.startOffset) + 1 to it as com.intellij.openapi.editor.markup.GutterIconRenderer } }.sortedBy { it.first }
+    }
+
+    // The first entry of a gutter icon's menu.
+    private suspend fun press(project: Project, icon: Int) = ui {
+        val menu = gutter(project)[icon].second.popupMenuActions as com.intellij.openapi.actionSystem.DefaultActionGroup
+        ActionUtil.invokeAction(menu.getChildren(ActionManager.getInstance())[0], EditorUtil.getEditorDataContext(editor(project)!!), "demo", null, null)
+    }
+
+    private suspend fun finished(project: Project): String {
+        delay(500)
+        waitFor("the run to end") { ui { RunContentManager.getInstance(project).selectedContent?.processHandler?.isProcessTerminated == true } }
+        delay(1500)
+        return ui { (RunContentManager.getInstance(project).selectedContent?.executionConsole as? com.intellij.execution.impl.ConsoleViewImpl)?.text.orEmpty() }
+    }
 
     // File > New > Project, filled in and confirmed twice: an application, then a workspace.
     private suspend fun wizard(project: Project) {

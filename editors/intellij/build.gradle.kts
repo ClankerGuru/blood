@@ -35,6 +35,7 @@ dependencies {
         bundledPlugin("org.jetbrains.plugins.textmate")
         // Compose, Jewel and Skiko as the IDE ships them; the plugin packs no copy of its own.
         bundledPlugin("com.intellij.modules.compose")
+        bundledPlugin("com.intellij.platform.testRunner")
     }
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")

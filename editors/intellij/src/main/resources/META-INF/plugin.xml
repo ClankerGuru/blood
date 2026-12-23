@@ -11,6 +11,7 @@
     <depends>com.intellij.modules.platform</depends>
     <depends>org.jetbrains.plugins.textmate</depends>
     <depends>com.intellij.modules.compose</depends>
+    <depends>com.intellij.platform.testRunner</depends>
     <depends optional="true" config-file="blood-lsp.xml">com.intellij.modules.lsp</depends>
 
     <extensions defaultExtensionNs="com.intellij">
@@ -20,6 +21,10 @@
         <toolWindow id="Blood Preview" anchor="right" icon="AllIcons.Actions.Preview"
                     factoryClass="blood.intellij.PreviewWindowFactory"/>
         <newProjectWizard.generator implementation="blood.intellij.BloodNewProjectWizard"/>
+        <configurationType implementation="blood.intellij.BloodRunType"/>
+        <runConfigurationProducer implementation="blood.intellij.BloodRunProducer"/>
+        <codeInsight.lineMarkerProvider language="textmate" implementationClass="blood.intellij.BloodGutter"/>
+        <consoleFilterProvider implementation="blood.intellij.BloodConsoleFilters"/>
         <notificationGroup id="Blood" displayType="BALLOON"/>
         <!--demo-->
     </extensions>

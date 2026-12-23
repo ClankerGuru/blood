@@ -1,0 +1,38 @@
+/// Tests for reading usage lines. They are lines of Blood 0.0.19.
+namespace intellij_core
+
+priv fn shown(verb: str, usage: str) -> str {
+    let out: str = ""
+    for a in arguments(verb, usage) {
+        let many: str = if a.many { "+" } else { "" }
+        let group: str = if a.group > 0 { "@${a.group}" } else { "" }
+        let needs: str = if a.needs.len() > 0 { "<${a.needs}" } else { "" }
+        let shape = "${a.shape}".replace("Shape.", "")
+        out = "${out}${a.flag}:${shape}:${a.value}${many}${group}${needs}\n"
+    }
+    out
+}
+
+test "flags, values, nesting and repeats of lint" {
+    assert shown("lint", "[--fix [--dry-run]] [--dead [--entry NAME]...] [NAME|FILE...]") == "--fix:Switch:\n--dry-run:Switch:<--fix\n--dead:Switch:\n--entry:Value:NAME+<--dead\n:Operand:NAME|FILE+\n"
+}
+
+test "alternatives share a group" {
+    assert shown("test", "[TARGET...] [-k TEXT]... [-x | --fail-fast] [--guard[=underflow]] [--seed N | --seeds N|START:COUNT | --fuzz N|Ns]") == ":Operand:TARGET+\n-k:Value:TEXT+\n-x:Switch:@1\n--fail-fast:Switch:@1\n--guard:Optional:underflow\n--seed:Value:N@2\n--seeds:Value:N|START:COUNT@2\n--fuzz:Value:N|Ns@2\n"
+}
+
+test "a choice with values of its own, an operand of two kinds, and program arguments" {
+    assert shown("build", "[ENTRY] [-o OUT] [--pgo off|generate[=DIR]|use=PATH]") == ":Operand:ENTRY\n-o:Value:OUT\n--pgo:Value:off|generate[=DIR]|use=PATH\n"
+    assert shown("run", "[ENTRY | FILE.blood] [-- ARGS...]") == ":Operand:ENTRY | FILE.blood\n:Rest:\n"
+}
+
+test "a flag that goes with one alternative" {
+    assert shown("show", "[--sig [--docs] | --docs | --callers [--kind calls|types]] [--all] SYM...") == "--sig:Switch:@1\n--docs:Switch:<--sig\n--docs:Switch:@1\n--callers:Switch:@1\n--kind:Value:calls|types<--callers\n--all:Switch:\n:Operand:SYM+\n"
+}
+
+test "the whole help text, with the flags of every verb" {
+    let all = help_arguments("usage: blood [options] <verb> [args]\n\nEveryday\n  blood check           [PATH|SYM...]\n  blood lsp\n\nGlobal flags: --db DIR, --json, --format=tty|compact|json\nRun 'blood --help' for more.")
+    let seen: str = ""
+    for a in all { seen = "${seen}${a.verb}/${a.flag}/${a.value} " }
+    assert seen == "check//PATH|SYM lsp// /--db/DIR /--json/ /--format/tty|compact|json "
+}

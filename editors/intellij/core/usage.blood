@@ -1,0 +1,144 @@
+/// Reads the usage lines of `blood --help-all`, so that the plugin offers the options that the
+/// installed Blood has, whichever version that is.
+namespace intellij_core
+
+/// How an argument is written.
+@derive(Copy, Eq, Show)
+pub enum Shape {
+    /// A name or path in its place, such as `[TARGET...]`.
+    Operand
+    /// `--fix`
+    Switch
+    /// `--limit N`
+    Value
+    /// `--guard[=underflow]`
+    Optional
+    /// `-- ARGS...`, passed on to the program
+    Rest
+}
+
+/// One argument of a verb.
+@derive(Eq, Show)
+pub struct Argument {
+    /// Empty for one that every verb takes.
+    pub verb: str
+    pub shape: Shape
+    pub flag: str = ""
+    /// What the usage line puts where the value goes: `N`, `exe|dylib`.
+    pub value: str = ""
+    pub many: bool = false
+    /// Arguments of a verb with the same number, other than 0, exclude each other.
+    pub group: u64 = 0
+    /// The flag this one belongs to: `--dry-run` needs `--fix` in `lint`.
+    pub needs: str = ""
+}
+
+/// The parts of `text` between `mark`s outside brackets.
+priv fn parts(text: str, mark: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth = 0u64
+    let from = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '[' { depth += 1 }
+        if c == ']' && depth > 0 { depth -= 1 }
+        if depth == 0 && text[i..text.len()].starts_with(mark) {
+            out.push(text[from..i].clone())
+            i += mark.len()
+            from = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(text[from..text.len()].clone())
+    out
+}
+
+/// The arguments a usage line, without `blood VERB`, names.
+pub fn arguments(verb: str, usage: str) -> Vec<Argument> {
+    let out: Vec<Argument> = []
+    let groups = 0u64
+    read(verb, usage, "", mut groups, mut out)
+    out
+}
+
+priv fn read(verb: str, usage: str, needs: str, mut groups: u64, mut out: Vec<Argument>) {
+    for part in parts(usage.trim(), " ") {
+        let word: str = part.trim()
+        if word.len() == 0 { continue }
+        let many = word.ends_with("...")
+        let bare: str = if many { word[0..word.len() - 3].clone() } else { word.clone() }
+        if !bare.starts_with("[") || !bare.ends_with("]") {
+            out.push(Argument { verb: verb.clone(), shape: .Operand, value: bare.clone(), many })
+            continue
+        }
+        let inner: str = bare[1..bare.len() - 1]
+        let ways = parts(inner, " | ")
+        if !ways[0].starts_with("-") {
+            let list = inner.ends_with("...")
+            let value: str = if list { inner[0..inner.len() - 3].clone() } else { inner.clone() }
+            out.push(Argument { verb: verb.clone(), shape: .Operand, value, many: list, needs: needs.clone() })
+            continue
+        }
+        let group = 0u64
+        if ways.len() > 1 { groups += 1; group = groups }
+        for way in ways { option(verb, way, many, group, needs, mut groups, mut out) }
+    }
+}
+
+/// Reads one way to fill a bracket: a flag with its value, then what only goes with it.
+priv fn option(verb: str, way: str, many: bool, group: u64, needs: str, mut groups: u64, mut out: Vec<Argument>) {
+    let words = parts(way.trim(), " ")
+    let flag: str = words[0].clone()
+    let value: str = ""
+    let shape: Shape = .Switch
+    let next = 1u64
+    let list = many
+    if flag == "--" {
+        out.push(Argument { verb: verb.clone(), shape: .Rest })
+        return
+    }
+    if find(words[0], "[=") is .Some(at) {
+        flag = words[0][0..at].clone()
+        value = words[0][at + 2..words[0].len() - 1].clone()
+        shape = .Optional
+    } else if find(words[0], "=") is .Some(at) {
+        flag = words[0][0..at].clone()
+        value = words[0][at + 1..words[0].len()].clone()
+        shape = .Value
+    } else if words.len() > 1 && !words[1].starts_with("[") {
+        value = words[1].clone()
+        shape = .Value
+        next = 2
+    }
+    if value.ends_with("...") {
+        value = value[0..value.len() - 3].clone()
+        list = true
+    }
+    out.push(Argument { verb: verb.clone(), shape, flag: flag.clone(), value, many: list, group, needs: needs.clone() })
+    for i in next..words.len() { read(verb, words[i], flag, mut groups, mut out) }
+}
+
+/// Every argument in the text of `blood --help-all`, verb by verb, then those all verbs take. A verb
+/// without arguments has one `Operand` with no value, so that it is not lost.
+pub fn help_arguments(text: str) -> Vec<Argument> {
+    let out: Vec<Argument> = []
+    for line in text.lines() {
+        if line.starts_with("  blood ") {
+            let rest: str = line[8..line.len()].trim()
+            let end = find(rest, " ") ?? rest.len()
+            let verb: str = rest[0..end].clone()
+            let found = arguments(verb, rest[end..rest.len()])
+            if found.len() == 0 { out.push(Argument { verb: verb.clone(), shape: .Operand }) }
+            for a in found { out.push(a.clone()) }
+        }
+        if line.starts_with("Global flags: ") {
+            let list: str = line[14..line.len()].clone()
+            for flag in list.split(", ") {
+                for a in arguments("", "[${flag.trim()}]") { out.push(a.clone()) }
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,83 @@
+/// Reads what `blood test --json` prints, for the test tree.
+namespace intellij_core
+
+@derive(std.Json)
+priv struct Observation {
+    stop: str = ""
+    detail: str = ""
+    stdout: str = ""
+    stderr: str = ""
+    rerun: str = ""
+}
+
+@derive(std.Json)
+priv struct Choice {
+    name: str
+    refusal: str = ""
+    cached: bool = false
+    observation: Option<Observation> = .None
+}
+
+@derive(std.Json)
+priv struct Refusal {
+    name: str
+    why: str
+}
+
+@derive(std.Json)
+priv struct Report {
+    choices: Vec<Choice>
+    refusals: Vec<Refusal> = []
+}
+
+/// How one test ended.
+@derive(Copy, Eq, Show)
+pub enum Outcome { Passed, Failed, Refused, NotRun }
+
+/// One test, or a refusal of the whole run, whose name is then `request`.
+@derive(Eq, Show)
+pub struct Tested {
+    pub name: str
+    pub outcome: Outcome
+    pub cached: bool = false
+    /// The first line of what went wrong, without its place.
+    pub message: str = ""
+    pub detail: str = ""
+    /// What the test printed.
+    pub printed: str = ""
+    pub place: Place = Place {}
+}
+
+priv fn wrong(name: str, outcome: Outcome, detail: str, printed: str) -> Tested {
+    let lines = detail.lines()
+    let first: str = if lines.len() > 0 { lines[0] } else { "" }
+    let p = problem(first) ?? located(first)
+    Tested { name: name.clone(), outcome, message: p.message.clone(), detail: detail.clone(), printed: printed.clone(), place: Place { file: p.place.file.clone(), line: p.place.line, column: p.place.column } }
+}
+
+/// The tests in the JSON text `report`, or `.None` when it is not a test report.
+pub fn tested(report: str) -> Option<Vec<Tested>> {
+    let read = try { std.json.decode<Report>(report)? } catch { std.json.Bad { .. } => return .None }
+    let out: Vec<Tested> = []
+    for c in read.choices {
+        if c.refusal.len() > 0 { out.push(wrong(c.name, .Refused, c.refusal, "")); continue }
+        match c.observation {
+            .None => out.push(Tested { name: c.name.clone(), outcome: .NotRun })
+            .Some(o) => {
+                let printed: str = "${o.stdout}${o.stderr}"
+                if o.stop == "Complete" {
+                    out.push(Tested { name: c.name.clone(), outcome: .Passed, cached: c.cached, printed })
+                } else {
+                    let detail: str = if o.detail.len() > 0 { o.detail.clone() } else { o.stop.clone() }
+                    out.push(wrong(c.name, .Failed, detail, printed))
+                }
+            }
+        }
+    }
+    for r in read.refusals {
+        let known = false
+        for t in out { if t.name == r.name { known = true } }
+        if !known { out.push(wrong(r.name, .Refused, r.why, "")) }
+    }
+    .Some(out)
+}

@@ -49,9 +49,47 @@ pub fn blood_intellij_state_types(home: [u8], sources: [u8], mut out: [u8]) -> u
     write(record, mut out)
 }
 
+/// Writes the arguments that the text of `blood --help-all` names into `out`, seven fields each: verb,
+/// shape, flag, value, `1` if it repeats, group, needed flag. A NUL ends every field. Sizes work as in
+/// `blood_intellij_summarize`; 0 means there are none.
+@export("blood_intellij_arguments")
+pub fn blood_intellij_arguments(help: [u8], mut out: [u8]) -> u32 {
+    let text = try { std.text.from_utf8_slice(help)? } catch { std.Malformed => return 0 }
+    let record = std.bytes.Bytes.new()
+    for a in help_arguments(text) {
+        let shape: str = match a.shape { .Operand => "operand", .Switch => "switch", .Value => "value", .Optional => "optional", .Rest => "rest" }
+        for field in [a.verb.clone(), shape, a.flag.clone(), a.value.clone(), if a.many { "1" } else { "" }, "${a.group}", a.needs.clone()] { put(mut record, field) }
+    }
+    write_bytes(record.view_of(), mut out)
+}
+
+/// Writes the tests in the JSON that `blood test --json` printed into `out`, nine fields each: name,
+/// outcome, `1` if cached, message, detail, what it printed, file, line, column. A NUL ends every
+/// field. Sizes work as in `blood_intellij_summarize`; 0 means `report` is no report or has no tests.
+@export("blood_intellij_tested")
+pub fn blood_intellij_tested(report: [u8], mut out: [u8]) -> u32 {
+    let text = try { std.text.from_utf8_slice(report)? } catch { std.Malformed => return 0 }
+    let .Some(all) = tested(text) else { return 0 }
+    let record = std.bytes.Bytes.new()
+    for t in all {
+        let outcome: str = match t.outcome { .Passed => "passed", .Failed => "failed", .Refused => "refused", .NotRun => "not run" }
+        for field in [t.name.clone(), outcome, if t.cached { "1" } else { "" }, t.message.clone(), t.detail.clone(), t.printed.clone(), t.place.file.clone(), "${t.place.line}", "${t.place.column}"] { put(mut record, field) }
+    }
+    write_bytes(record.view_of(), mut out)
+}
+
+/// Adds `field` and the NUL that ends it. A program may print NULs of its own, which would end it early.
+priv fn put(mut record: std.bytes.Bytes, field: str) {
+    record.push_str(field.replace("\0", ""))
+    record.push_byte(0)
+}
+
 /// Copies `record` into `out` when it fits and returns its size.
 priv fn write(record: str, mut out: [u8]) -> u32 {
-    let bytes = std.bytes.of_str(record)
+    write_bytes(std.bytes.of_str(record), mut out)
+}
+
+priv fn write_bytes(bytes: [u8], mut out: [u8]) -> u32 {
     if bytes.len() <= out.len() {
         for i in 0..bytes.len() { out[i] = bytes[i] }
     }

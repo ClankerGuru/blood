@@ -1,0 +1,31 @@
+/// Tests for reading the JSON of `blood test`. The texts are cut from what Blood 0.0.19 printed.
+namespace intellij_core
+
+test "each way a test can end" {
+    let text: str = "{\"route\":\"query-v2\",\"choices\":[{\"name\":\"lib.bad\",\"id\":\"7:2\",\"refusal\":\"[check] rejected type_mismatch: expected `str`, found `u64` (lib.bad) at lib.blood:21:27 (expr 2)\\n  --> lib.blood:21:27\",\"observation\":null,\"cached\":false},{\"name\":\"lib.fails\",\"refusal\":\"\",\"observation\":{\"stop\":\"Failed\",\"seed\":null,\"detail\":\"blood failure: assert failed in lib:lib.fails#47 (lib.blood:12)\\n1 != 2\\n\",\"stdout\":\"hi\\n\"},\"cached\":false},{\"name\":\"lib.ok\",\"refusal\":\"\",\"observation\":{\"stop\":\"Complete\"},\"cached\":true}],\"refusals\":[{\"name\":\"lib.bad\",\"why\":\"same\"}],\"ok\":false}"
+    let .Some(all) = tested(text) else { assert false; return }
+    assert all.len() == 3
+    assert all[0].outcome == .Refused
+    assert all[0].message == "type_mismatch: expected `str`, found `u64` (lib.bad)"
+    assert all[0].place == Place { file: "lib.blood", line: 21, column: 27 }
+    assert all[1].outcome == .Failed
+    assert all[1].place.line == 12
+    assert all[1].printed == "hi\n"
+    assert all[1].detail.contains("1 != 2")
+    assert all[2] == Tested { name: "lib.ok", outcome: .Passed, cached: true }
+}
+
+test "a trap, a listing and a refused request" {
+    let .Some(trap) = tested("{\"choices\":[{\"name\":\"a.t\",\"observation\":{\"stop\":\"Failed\",\"detail\":\"blood trap: bounds_check in a:a.t at a.blood:20: index 3 out of bounds\\nbacktrace:\"}}]}") else { assert false; return }
+    assert trap[0].place.line == 20
+    let .Some(listed) = tested("{\"choices\":[{\"name\":\"a.t\",\"observation\":null}]}") else { assert false; return }
+    assert listed[0].outcome == .NotRun
+    let .Some(refused) = tested("{\"choices\":[],\"refusals\":[{\"name\":\"request\",\"why\":\"[load] rejected syntax_error: expected a name at a.blood:2:3\"}]}") else { assert false; return }
+    assert refused[0].name == "request"
+    assert refused[0].place == Place { file: "a.blood", line: 2, column: 3 }
+}
+
+test "other text is no report" {
+    assert tested("") is .None
+    assert tested("ok listed=0") is .None
+}
