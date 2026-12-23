@@ -1,0 +1,48 @@
+/// The native surface: a Blood view laid out and stepped with no window of its own, so a host that
+/// has a window (here IntelliJ) reads each frame and paints it. This file is the only one that
+/// names the library type underneath.
+namespace preview
+
+/// One live view with its layout, focus and animation state.
+pub struct NativeSurface<Msg> {
+    priv inner: ui.web.Surface<Msg>
+}
+
+/// Opens a surface of `width` by `height` points; `reduced` asks for less motion.
+pub fn NativeSurface.open<Msg>(width: f32, height: f32, reduced: bool) -> NativeSurface<Msg> {
+    NativeSurface<Msg> { inner: ui.web.Surface.open<Msg>(width, height, reduced) }
+}
+
+/// Feeds one host event to the view, draws the next frame and writes its 32-word header.
+/// Returns 1, or 0 when `header` is too short.
+pub fn NativeSurface.step<A, Msg: std.Clone + std.Storable>(
+    mut s: NativeSurface<Msg>,
+    mut app: A,
+    event: ui.engine.HostEvent,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { s, on },
+    mut header: [u32],
+) -> u32 {
+    let frame = s.inner.step_with(mut app, event.t_ns, event.kind, event.mods, event.a, event.b, draw, on)
+    ui.web.write_header(frame, mut header)
+}
+
+/// Copies the frame's boxes into `out` and returns how many were written.
+pub fn NativeSurface.copy_quads<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.QuadInst]) -> u32 {
+    s.inner.copy_quads(mut out)
+}
+
+/// Copies the frame's text runs into `out` and returns how many were written.
+pub fn NativeSurface.copy_runs<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.TextRun]) -> u32 {
+    s.inner.copy_runs(mut out)
+}
+
+/// Copies the frame's clips into `out` and returns how many were written.
+pub fn NativeSurface.copy_clips<Msg>(s: NativeSurface<Msg>, mut out: [ui.engine.ClipRect]) -> u32 {
+    s.inner.copy_clips(mut out)
+}
+
+/// Copies the UTF-8 bytes the text runs point into and returns how many were written.
+pub fn NativeSurface.copy_text<Msg>(s: NativeSurface<Msg>, mut out: [u8]) -> u32 {
+    s.inner.copy_text(mut out)
+}
