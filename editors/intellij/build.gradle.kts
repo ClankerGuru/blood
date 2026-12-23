@@ -110,7 +110,7 @@ tasks.runIde {
     jvmArgs("-Xmx1536m", "-Didea.trust.all.projects=true", "-Dide.show.tips.on.startup.default.value=false")
     if (demoOut != null) {
         val parts = providers.gradleProperty("demoParts").getOrElse("colors,structure,hover,goto,error,panel")
-        jvmArgs("-Dblood.demo.out=$demoOut", "-Dblood.demo.parts=$parts")
+        jvmArgs("-Dblood.demo.out=$demoOut", "-Dblood.demo.parts=$parts", "-Dblood.demo.lone=${repo.resolve("tools/ui-preview/switches.blood")}")
         timeout.set(Duration.ofMinutes(5))
     }
 }

@@ -1,0 +1,8 @@
+/// A packing list, split over several files.
+Package {
+    name: "app"
+    deps: [
+        Dep { name: "labels", source: .Path { path: "../labels" } },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+}

@@ -72,6 +72,7 @@ private fun PreviewPanel(preview: Preview) {
             val undrawn = surface?.frame?.header?.undrawn ?: 0
             if (undrawn > 0) Text("$undrawn icons, lines or images not drawn", color = colors.info)
         }
+        if (preview.note.isNotEmpty()) Text(preview.note, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = colors.info)
         val problem = preview.error.ifEmpty { surface?.failure.orEmpty() }
         if (problem.isNotEmpty()) {
             Text(problem, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = colors.error, style = JewelTheme.editorTextStyle, maxLines = 12)

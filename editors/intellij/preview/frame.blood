@@ -1,28 +1,29 @@
 /// The C entry points IntelliJ calls. They bind the view file's `Model`, `Msg`, `draw` and `on` to
-/// one `preview.NativeSurface` behind a handle.
+/// one `preview.NativeSurface` behind a handle. The plugin copies this file beside the view, in the
+/// view's own namespace.
 namespace preview
 
-struct State {
+struct NativeFrame {
     model: Model
-    surface: NativeSurface<Msg>
+    surface: preview.NativeSurface<Msg>
 }
 
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
-    std.hot.box_new<State>(State { model: Model {}, surface: NativeSurface.open<Msg>(width, height, reduced) })
+    std.hot.box_new<NativeFrame>(NativeFrame { model: Model {}, surface: preview.NativeSurface.open<Msg>(width, height, reduced) })
 }
 
 @export("close_surface")
 pub fn close_surface(handle: u64) -> bool {
-    std.hot.try_box_drop<State>(handle)
+    std.hot.try_box_drop<NativeFrame>(handle)
 }
 
 @export("step_surface")
 pub fn step_surface(
     handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
 ) -> u32 {
-    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
-    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
     let event = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     let words = header.len()
     s.surface.step(mut s.model, event, draw, on, mut header[0u64..words])
@@ -31,32 +32,32 @@ pub fn step_surface(
 // Each read reborrows `out` so its scope ends before `defer` puts the state back.
 @export("read_surface_quads")
 pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
-    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
-    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
     let len = out.len()
     s.surface.copy_quads(mut out[0u64..len])
 }
 
 @export("read_surface_runs")
 pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
-    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
-    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
     let len = out.len()
     s.surface.copy_runs(mut out[0u64..len])
 }
 
 @export("read_surface_clips")
 pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
-    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
-    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
     let len = out.len()
     s.surface.copy_clips(mut out[0u64..len])
 }
 
 @export("read_surface_text")
 pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
-    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
-    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(s) = std.hot.try_box_take<NativeFrame>(handle) else { return 0u32 }
+    defer { std.hot.box_put<NativeFrame>(handle, move s) }
     let len = out.len()
     s.surface.copy_text(mut out[0u64..len])
 }

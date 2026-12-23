@@ -1,0 +1,5 @@
+/// Words shared by the shop's screens.
+namespace labels
+
+/// How many items are packed, in words.
+pub fn packed(done: u64, all: u64) -> str { "${done} of ${all} packed" }

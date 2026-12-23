@@ -19,16 +19,17 @@ Runs on IntelliJ 2026.3 (build 263) or newer, with Blood installed on `PATH` or 
 
 ## Preview
 
-Open the **Blood Preview** tool window and a view file: one with `Model`, `Msg`, `fn draw(s: Model, mut v: ui.View<Msg>)` and `fn on(...)`, like `tools/ui-preview/switches.blood`. Click, scroll and type in it. Each save rebuilds the view and redraws it. If Blood refuses the file, its message appears above the last view that built.
+Open the **Blood Preview** tool window and a view file: one with `Model`, `Msg`, `fn draw(s: Model, mut v: ui.View<Msg>)` and `fn on(...)`, like `samples/shop/app/list.blood`. Click, scroll and type in it. Each save rebuilds the view and redraws it. If Blood refuses the file, its message appears above the last view that built.
 
 - The first build downloads Blood's `ui` package, so it needs the network.
-- The view is built from that one file. Types and functions in the project's other files are not available to it.
+- The view is built with its whole package and the packages it depends on by path, from a copy in IntelliJ's system folder. Saving any of their files redraws it. The project itself is only read. See [a view using another file and package](docs/package.png) and [that other file changed](docs/package-other-file.png).
+- A file outside any package, or in one whose path dependencies are missing, is built alone; the window says so.
 - A rebuild starts again from `Model {}`.
 - Boxes, borders, shadows, gradients, clips and text are drawn. Icons, lines, triangles and images are not; the window says how many it left out. Glass is a flat fill, and squircles have plain round corners.
 - The view is always laid out in Blood's dark appearance.
 - The library of an earlier build stays in memory until the IDE quits (about 3 MB for each save), because Blood leaves a thread-exit hook that points into it.
 
-How it works: `preview/native_surface.blood` defines the native surface, a view that is laid out and stepped without a window. `preview/frame.blood` exports it, and `blood build --emit cdylib` compiles both with the view file. Kotlin loads the library with `java.lang.foreign`, sends it events, reads the frame records and paints them on a Compose canvas. No browser is involved.
+How it works: `preview/native_surface.blood` defines the native surface, a view that is laid out and stepped without a window. `preview/frame.blood` exports it, and `blood build --emit cdylib` compiles both into a copy of the view's package. Kotlin loads the library with `java.lang.foreign`, sends it events, reads the frame records and paints them on a Compose canvas. No browser is involved.
 
 ## Build and install
 
@@ -50,8 +51,9 @@ The library calls need native access. IntelliJ 2026.3.2 starts with it enabled, 
 
 | Path | Purpose |
 | --- | --- |
-| `core/` | Blood: turns the output of check, test and run into a headline and a first error |
+| `core/` | Blood: turns the output of check, test and run into a headline and a first error, and prepares a manifest for the preview |
 | `preview/` | Blood: the native surface and its exports; `view.blood` is a sample view |
+| `samples/shop/` | A small workspace to try the preview with |
 | `src/main/` | Kotlin: processes, library calls, Compose and Jewel windows from the IDE's own copy |
 | `src/demo/` | Drives a sandbox IDE and takes the screenshots in `docs/` |
 

@@ -64,7 +64,7 @@ class Demo : ProjectActivity {
             }
             val parts = mapOf<String, suspend (Project) -> Unit>(
                 "colors" to ::colors, "structure" to ::structure, "hover" to ::hover, "goto" to ::goTo,
-                "error" to ::error, "panel" to ::panel, "preview" to ::preview,
+                "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage,
             )
             for (part in System.getProperty("blood.demo.parts").split(",")) parts.getValue(part)(project)
         } catch (e: Throwable) {
@@ -193,6 +193,31 @@ class Demo : ProjectActivity {
         save(project, "s.cleanup = 1", "s.cleanup = !s.cleanup")
         waitFor("the repaired view", 240) { preview.error.isEmpty() }
         note("repaired %.1f s after the save".format((System.nanoTime() - broken) / 1e9))
+    }
+
+    // samples/shop: a view whose rows come from another file and whose words come from another package.
+    private suspend fun wholePackage(project: Project) {
+        val preview = project.service<Preview>()
+        open(project, "app/list.blood")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood Preview")!!.activate(null) }
+        waitFor("the view", 240) { preview.error.isNotEmpty() || preview.surface?.frame != null }
+        delay(2000)
+        note("package: error '${preview.error}', note '${preview.note}', texts ${texts(preview)}")
+        press(project, preview, preview.surface!!.frame!!.shapes.filterIsInstance<Run>().first { it.text == "Camping stove" }.box)
+        note("after a click: ${texts(preview)}")
+        shot(project, "package")
+        var before = preview.surface
+        open(project, "app/parts/row.blood")
+        save(project, "\"Paper map\"", "\"Map of the lake\"")
+        waitFor("the rebuilt view", 240) { preview.error.isNotEmpty() || preview.surface !== before }
+        delay(1000)
+        note("after saving parts/row.blood: view ${preview.view?.name}, error '${preview.error}', texts ${texts(preview)}")
+        shot(project, "package-other-file")
+        before = preview.surface
+        val lone = LocalFileSystem.getInstance().refreshAndFindFileByPath(System.getProperty("blood.demo.lone"))!!
+        ui { FileEditorManager.getInstance(project).openFile(lone, true) }
+        waitFor("the lone view", 240) { preview.error.isNotEmpty() || preview.surface !== before }
+        note("a file whose package does not resolve: error '${preview.error}', note '${preview.note}', texts ${texts(preview)}")
     }
 
     private suspend fun save(project: Project, old: String, new: String) = ui {

@@ -1,0 +1,22 @@
+/// The packing list screen. Its rows come from parts/row.blood and its words from the labels package.
+namespace app
+
+@derive(Copy)
+enum Msg { Toggle { item: Item } }
+
+struct Model {
+    packed: Packed = Packed {}
+}
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) })
+    v.col("list", ui.Box { style: st }, |mut v| {
+        for item in [Item.Tent, Item.Stove, Item.Map] { item_row(item, s.packed.has(item), mut v) }
+        v.label(labels.packed(s.packed.count(), 3))
+    })
+}
+
+pub fn on(mut s: Model, move change: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match change { Msg.Toggle { item } => s.packed.toggle(item) }
+    cmds
+}

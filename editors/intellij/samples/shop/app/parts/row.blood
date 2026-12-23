@@ -1,0 +1,38 @@
+/// One line of the packing list, and which items are packed.
+namespace app
+
+@derive(Copy, Eq)
+enum Item { Tent, Stove, Map }
+
+struct Packed {
+    tent: bool = true
+    stove: bool = false
+    map: bool = false
+}
+
+fn Packed.has(p: Packed, item: Item) -> bool {
+    match item { Item.Tent => p.tent, Item.Stove => p.stove, Item.Map => p.map }
+}
+
+fn Packed.toggle(mut p: Packed, item: Item) {
+    match item {
+        Item.Tent => p.tent = !p.tent
+        Item.Stove => p.stove = !p.stove
+        Item.Map => p.map = !p.map
+    }
+}
+
+fn Packed.count(p: Packed) -> u64 {
+    let n = 0u64
+    for on in [p.tent, p.stove, p.map] { if on { n += 1 } }
+    n
+}
+
+fn item_row(item: Item, on: bool, mut v: ui.View<Msg>) {
+    let (key, name) = match item {
+        Item.Tent => ("tent", "Tent")
+        Item.Stove => ("stove", "Camping stove")
+        Item.Map => ("map", "Paper map")
+    }
+    ui.kit.switch(mut v, key, name, on, Msg.Toggle { item }, .Dark)
+}

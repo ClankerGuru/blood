@@ -21,12 +21,6 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import kotlin.io.path.copyTo
-import kotlin.io.path.createDirectories
-import kotlin.io.path.exists
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -35,7 +29,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Builds the view file being edited into a library and keeps it live for the Blood Preview window.
- * The view is copied beside editors/intellij/preview's own files, so the project gains nothing.
+ * A [Stage] holds the files it is built from, so the project gains nothing.
  */
 @Service(Service.Level.PROJECT)
 class Preview(private val project: Project, scope: CoroutineScope) : Disposable {
@@ -48,12 +42,17 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
     /** What `blood build` said when it refused the view. The last good view stays up. */
     var error by mutableStateOf("")
         private set
+    /** Something to know about how the view was built. */
+    var note by mutableStateOf("")
+        private set
     /** The window's size in points, for the next surface to open at. */
     var size = 360f to 480f
 
     // Conflated: saves during a build come to one more build.
     private val requests = Channel<Path>(Channel.CONFLATED)
-    private val stage = Path.of(PathManager.getSystemPath(), "blood-preview", project.locationHash)
+    private val home = Path.of(PathManager.getSystemPath(), "blood-preview", project.locationHash)
+    /** The folders the shown view was built from. */
+    @Volatile private var sources = emptyList<Path>()
     private var builds = 0
 
     init {
@@ -62,7 +61,7 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
         bus.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
             override fun after(events: List<VFileEvent>) {
                 val shown = view ?: return
-                if (events.any { it.file == shown }) requests.trySend(shown.toNioPath())
+                if (events.any { event -> matters(event.path) }) requests.trySend(shown.toNioPath())
             }
         })
         bus.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
@@ -71,10 +70,17 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
         FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.let(::show)
     }
 
+    // Blood keeps its own store in a hidden folder and writes to it on every check.
+    private fun matters(path: String): Boolean {
+        val file = Path.of(path)
+        return sources.any { file.startsWith(it) && it.relativize(file).none { part -> part.toString().startsWith(".") } }
+    }
+
     private fun show(file: VirtualFile) {
         if (file == view || file.extension != "blood" || !file.isInLocalFileSystem) return
         if (!VIEW.containsMatchIn(String(file.contentsToByteArray(), Charsets.UTF_8))) return
         view = file
+        sources = listOf(file.toNioPath())
         requests.trySend(file.toNioPath())
     }
 
@@ -91,25 +97,39 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
     }
 
     private fun build(path: Path): Path {
-        stage.createDirectories()
-        val ours = Toolchain.pluginFolder("preview")
-        for (name in listOf("package.blood", "package.lock", "native_surface.blood", "frame.blood")) {
-            ours.resolve(name).copyTo(stage.resolve(name), REPLACE_EXISTING)
-        }
-        // The view joins the frame's namespace, whatever its own package calls it.
-        stage.resolve("view.blood").writeText(path.readText().replaceFirst(NAMESPACE, "namespace preview"))
-        if (!stage.resolve("store").exists()) blood("pkg", "fetch")
+        val core = Core.shipped ?: throw IOException("The Blood core did not load; the preview needs an Apple silicon Mac")
+        val folder = home.resolve(Integer.toHexString(path.parent.hashCode()))
+        val stage = folder.resolve("source")
+        val plan = Stage(stage, Toolchain.pluginFolder("preview"), core).prepare(path)
+        sources = plan.sources
+        note = plan.note
+        if (plan.relock) lock(stage)
         // A new name each time: macOS would hand back the library it already has under an old one.
-        val library = stage.resolve("view-${ProcessHandle.current().pid()}-${++builds}.dylib")
-        Files.list(stage).use { files -> files.filter { it.toString().endsWith(".dylib") }.forEach(Files::delete) }
-        blood("--db", "store", "build", "preview", "--emit", "cdylib", "--dev", "-o", library.toString())
+        val library = folder.resolve("view-${ProcessHandle.current().pid()}-${++builds}.dylib")
+        Files.list(folder).use { files -> files.filter { it.toString().endsWith(".dylib") }.forEach(Files::delete) }
+        blood(stage, "--db", folder.resolve("store").toString(), "build", plan.entry, "--emit", "cdylib", "--dev", "-o", library.toString())
         return library
     }
 
-    private fun blood(vararg args: String) {
+    // Packages Blood already has need no network.
+    private fun lock(stage: Path) {
+        try {
+            blood(stage, "pkg", "lock", "--offline")
+        } catch (_: IOException) {
+            try {
+                blood(stage, "pkg", "lock")
+            } catch (e: IOException) {
+                // Otherwise the next save would build with a lock that does not fit.
+                Files.deleteIfExists(stage.resolve("package.lock"))
+                throw e
+            }
+        }
+    }
+
+    private fun blood(folder: Path, vararg args: String) {
         val blood = Toolchain.find() ?: throw IOException(Toolchain.MISSING)
         val command = GeneralCommandLine("/usr/bin/nice", blood.toString(), *args)
-            .withWorkingDirectory(stage).withCharset(Charsets.UTF_8)
+            .withWorkingDirectory(folder).withCharset(Charsets.UTF_8)
         val out = try {
             CapturingProcessHandler(command).runProcess(BUILD_TIMEOUT)
         } catch (e: ExecutionException) {
@@ -128,6 +148,5 @@ class Preview(private val project: Project, scope: CoroutineScope) : Disposable 
         const val BUILD_TIMEOUT = 300_000
         /** A view file draws a model into a `ui.View`. */
         val VIEW = Regex("""\bfn\s+draw\s*\([^)]*\bui\.View<Msg>""")
-        val NAMESPACE = Regex("""(?m)^namespace\s+[\w.]+""")
     }
 }

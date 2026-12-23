@@ -9,13 +9,32 @@ namespace intellij_core
 pub fn blood_intellij_summarize(verb: u32, exit: i32, output: [u8], mut out: [u8]) -> u32 {
     let .Some(v) = Verb.decode(verb) else { return 0 }
     let text = try { std.text.from_utf8_slice(output)? } catch { std.Malformed => return 0 }
-    let record = encode(summarize(v, exit, text))
+    write(encode(summarize(v, exit, text)), mut out)
+}
+
+/// Prepares the manifest of a copied package for the preview. The record in `out` is the package's
+/// name, the number of folders its path dependencies name, those folders, then the new manifest,
+/// each from a new line. Sizes work as in `blood_intellij_summarize`; 0 means `manifest` could not be read.
+@export("blood_intellij_stage")
+pub fn blood_intellij_stage(manifest: [u8], mut out: [u8]) -> u32 {
+    let text = try { std.text.from_utf8_slice(manifest)? } catch { std.Malformed => return 0 }
+    let .Some(s) = stage(text, SURFACE_SYMBOLS) else { return 0 }
+    let record: str = "${s.name}\n${s.paths.len()}\n"
+    for path in s.paths { record = "${record}${path}\n" }
+    write("${record}${s.manifest}", mut out)
+}
+
+/// Copies `record` into `out` when it fits and returns its size.
+priv fn write(record: str, mut out: [u8]) -> u32 {
     let bytes = std.bytes.of_str(record)
     if bytes.len() <= out.len() {
         for i in 0..bytes.len() { out[i] = bytes[i] }
     }
     bytes.len().to_u32()
 }
+
+/// What preview/frame.blood exports.
+priv const SURFACE_SYMBOLS: str = "\"open_surface\", \"close_surface\", \"step_surface\", \"read_surface_*\""
 
 /// Whether `line` reports an error.
 @export("blood_intellij_is_problem")

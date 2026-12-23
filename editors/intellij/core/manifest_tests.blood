@@ -1,0 +1,41 @@
+/// Tests for the manifest the preview builds with.
+namespace intellij_core
+
+const SYMBOLS: str = "\"open_surface\""
+
+test "a bare manifest gains the ui packages and the exports" {
+    let .Some(s) = stage("Package { name: \"app\" }", SYMBOLS) else { assert false; return }
+    assert s.paths.len() == 0
+    assert s.manifest.contains("deps: [Dep { name: \"ui\", source: .Blood")
+    assert s.manifest.contains("Dep { name: \"ui.web\", source: .Blood, allow_ffi: true }")
+    assert s.manifest.contains("ffi: Ffi { symbols: [\"open_surface\"] }")
+    assert s.manifest.ends_with("name: \"app\" }")
+}
+
+test "existing dependencies and symbols stay, and path folders are listed" {
+    let text: str = "// Package { name: \"no\" }\nPackage {\n    name: \"app\"\n    deps: [\n        Dep { name: \"labels\", source: .Path { path: \"../labels\" } },\n        Dep { name: \"ui\", source: .Blood, allow_ffi: true },\n    ]\n    ffi: Ffi { symbols: [\"getpid\"] }\n}\n"
+    let .Some(s) = stage(text, SYMBOLS) else { assert false; return }
+    assert s.name == "app"
+    assert s.paths == ["../labels"]
+    assert s.manifest.contains("symbols: [\"open_surface\", \"getpid\"]")
+    assert s.manifest.contains("deps: [Dep { name: \"ui.web\", source: .Blood, allow_ffi: true }, \n        Dep { name: \"labels\"")
+    assert !s.manifest.contains("Dep { name: \"ui\", source: .Blood, allow_ffi: true, allow_callbacks")
+}
+
+test "a ui package used by path brings its own surface package" {
+    let .Some(s) = stage("Package { name: \"a\", deps: [Dep { name: \"ui\", source: .Path { path: \"../ui\" } }] }", SYMBOLS) else { assert false; return }
+    assert s.paths == ["../ui", "../ui/web"]
+    assert s.manifest.contains("Dep { name: \"ui.web\", source: .Path { path: \"../ui/web\" }, allow_ffi: true }")
+}
+
+test "an ffi block without symbols gains them" {
+    let .Some(s) = stage("Package { name: \"a\", ffi: Ffi {} }", SYMBOLS) else { assert false; return }
+    assert s.manifest.contains("ffi: Ffi { symbols: [\"open_surface\"]\n}")
+}
+
+test "text that is not a manifest is refused" {
+    assert stage("", SYMBOLS) is .None
+    assert stage("Package", SYMBOLS) is .None
+    assert stage("Package {}", SYMBOLS) is .None
+    assert stage("Workspace { members: [] }", SYMBOLS) is .None
+}

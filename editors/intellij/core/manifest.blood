@@ -1,0 +1,158 @@
+/// Prepares a copy of a package's manifest so that the preview can add its own files to that copy.
+namespace intellij_core
+
+@derive(Copy, Eq, Show)
+enum Mark { Word, Text, Sign }
+
+/// One token and the bytes it covers. A `Text` covers its quotes.
+@derive(Copy)
+struct Token {
+    mark: Mark
+    at: u64
+    end: u64
+}
+
+/// A manifest ready for the preview.
+@derive(Eq, Show)
+pub struct Staged {
+    pub name: str
+    /// The folders its `Path` dependencies name, relative to the package.
+    pub paths: Vec<str>
+    pub manifest: str
+}
+
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// The manifest's tokens, without spaces and comments.
+priv fn tokens(text: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        let at = i
+        if c == '/' && i + 1 < text.len() && text.byte(i + 1) == '/' {
+            while i < text.len() && text.byte(i) != '\n' { i += 1 }
+        } else if c == '"' {
+            i += 1
+            while i < text.len() && text.byte(i) != '"' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+            i += 1
+            if i <= text.len() { out.push(Token { mark: .Text, at, end: i }) }
+        } else if is_word(c) {
+            while i < text.len() && is_word(text.byte(i)) { i += 1 }
+            out.push(Token { mark: .Word, at, end: i })
+        } else {
+            i += 1
+            if c > ' ' { out.push(Token { mark: .Sign, at, end: i }) }
+        }
+    }
+    out
+}
+
+/// Whether the tokens from `i` spell `words`.
+priv fn spells(text: str, all: Vec<Token>, i: u64, words: Vec<str>) -> bool {
+    if i + words.len() > all.len() { return false }
+    for k in 0..words.len() {
+        let t = all[i + k]
+        if text[t.at..t.end] != words[k] { return false }
+    }
+    true
+}
+
+/// The index after `words`, at `depth` open brackets, between tokens `from` and `to`.
+priv fn after(text: str, all: Vec<Token>, from: u64, to: u64, depth: u64, words: Vec<str>) -> Option<u64> {
+    let open = 0u64
+    for i in from..to {
+        if open == depth && spells(text, all, i, words) { return .Some(i + words.len()) }
+        let c = text.byte(all[i].at)
+        if c == '{' || c == '[' || c == '(' { open += 1 }
+        if (c == '}' || c == ']' || c == ')') && open > 0 { open -= 1 }
+    }
+    .None
+}
+
+/// The index of the bracket that closes the one before `from`.
+priv fn closing(text: str, all: Vec<Token>, from: u64) -> u64 {
+    let open = 1u64
+    for i in from..all.len() {
+        let c = text.byte(all[i].at)
+        if c == '{' || c == '[' || c == '(' { open += 1 }
+        if c == '}' || c == ']' || c == ')' { open -= 1 }
+        if open == 0 { return i }
+    }
+    all.len()
+}
+
+/// The contents of the string at token `i`.
+priv fn string_at(text: str, all: Vec<Token>, i: u64) -> Option<str> {
+    if i >= all.len() || all[i].mark != .Text { return .None }
+    .Some(text[all[i].at + 1..all[i].end - 1].clone())
+}
+
+const UI: str = "Dep { name: \"ui\", source: .Blood, allow_ffi: true, allow_callbacks: [\"blood_ui_live_relayout_cb\"] }, "
+
+/// Adds what the preview's files need: the `ui` packages and leave to export `symbols`.
+/// `.None` when `text` holds no named `Package { .. }`.
+pub fn stage(text: str, symbols: str) -> Option<Staged> {
+    let all = tokens(text)
+    let .Some(top) = after(text, all, 0, all.len(), 0, ["Package", "{"]) else { return .None }
+    let end = closing(text, all, top)
+    let package: str = match after(text, all, top, end, 0, ["name", ":"]) {
+        .Some(at) => string_at(text, all, at) ?? ""
+        .None => ""
+    }
+    if package.len() == 0 { return .None }
+    let paths: Vec<str> = []
+    let has_ui = false
+    let has_surface = false
+    let ui_folder: Option<str> = .None
+    let deps = after(text, all, top, end, 0, ["deps", ":", "["])
+    if deps is .Some(first) {
+        let last = closing(text, all, first)
+        let i = first
+        while i < last {
+            if !spells(text, all, i, ["Dep", "{"]) { i += 1; continue }
+            let stop = closing(text, all, i + 2)
+            let name: str = match after(text, all, i + 2, stop, 0, ["name", ":"]) {
+                .Some(at) => string_at(text, all, at) ?? ""
+                .None => ""
+            }
+            let folder: Option<str> = match after(text, all, i + 2, stop, 1, ["path", ":"]) {
+                .Some(at) => string_at(text, all, at)
+                .None => .None
+            }
+            if name == "ui.web" { has_surface = true }
+            if name == "ui" { has_ui = true }
+            if folder is .Some(f) {
+                if name == "ui" { ui_folder = .Some(f.clone()) }
+                paths.push(f.clone())
+            }
+            i = stop + 1
+        }
+    }
+    // The surface package comes from where `ui` does.
+    let surface: str = match ui_folder {
+        .Some(f) => ".Path { path: \"${f}/web\" }"
+        .None => ".Blood"
+    }
+    if !has_surface { if ui_folder is .Some(f) { paths.push("${f}/web") } }
+    let wanted: str = "${if has_ui { "" } else { UI }}${if has_surface { "" } else { "Dep { name: \"ui.web\", source: ${surface}, allow_ffi: true }, " }}"
+    let (deps_at, deps_text) = match deps {
+        .Some(first) => (all[first - 1].end, wanted)
+        .None => (all[top - 1].end, "\n    deps: [${wanted}]\n")
+    }
+    let (ffi_at, ffi_text) = match after(text, all, top, end, 0, ["ffi", ":", "Ffi", "{"]) {
+        .Some(ffi) => match after(text, all, ffi, closing(text, all, ffi), 0, ["symbols", ":", "["]) {
+            .Some(list) => (all[list - 1].end, "${symbols}, ")
+            .None => (all[ffi - 1].end, " symbols: [${symbols}]\n")
+        }
+        .None => (all[top - 1].end, "\n    ffi: Ffi { symbols: [${symbols}] }\n")
+    }
+    let manifest: str = if deps_at <= ffi_at {
+        "${text[0..deps_at]}${deps_text}${text[deps_at..ffi_at]}${ffi_text}${text[ffi_at..text.len()]}"
+    } else {
+        "${text[0..ffi_at]}${ffi_text}${text[ffi_at..deps_at]}${deps_text}${text[deps_at..text.len()]}"
+    }
+    .Some(Staged { name: move package, paths: move paths, manifest: move manifest })
+}
