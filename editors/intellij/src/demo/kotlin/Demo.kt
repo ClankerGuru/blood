@@ -83,7 +83,7 @@ class Demo : ProjectActivity {
                 "colors" to ::colors, "structure" to ::structure, "hover" to ::hover, "goto" to ::goTo,
                 "error" to ::error, "panel" to ::panel, "preview" to ::preview, "package" to ::wholePackage, "state" to ::keptState, "pictures" to ::pictures,
                 "wizard" to ::wizard, "runs" to ::runs, "options" to ::options,
-                "init" to ::init, "tabs" to ::tabs, "packages" to ::packages, "menus" to ::menus,
+                "init" to ::init, "workspace" to ::workspace, "tabs" to ::tabs, "packages" to ::packages, "menus" to ::menus,
             )
             for (part in System.getProperty("blood.demo.parts").split(",")) parts.getValue(part)(project)
             val log = com.intellij.openapi.application.PathManager.getLogDir().resolve("idea.log").toFile().readText().substringAfterLast("IDE STARTED")
@@ -438,6 +438,45 @@ class Demo : ProjectActivity {
         val run = project.service<Commands>().code
         done(project, run, "Check")
         shot(project, "init-made")
+    }
+
+    // Two packages that both have `greet`: run and build one, ask about the right name, stop an add.
+    private suspend fun workspace(project: Project) {
+        val commands = project.service<Commands>()
+        open(project, "util/main.blood")
+        ui { ToolWindowManager.getInstance(project).getToolWindow("Blood")!!.activate(null) }
+        delay(2000)
+        done(project, commands.code, "Build")
+        shot(project, "workspace")
+        clicked(project, "Run")
+        waitFor("the run") { ui { RunContentManager.getInstance(project).selectedContent?.processHandler?.isProcessTerminated == true } }
+        note("ran ${ui { RunContentManager.getInstance(project).selectedContent!!.let { it.displayName + ", exit " + it.processHandler!!.exitCode } }}")
+        // The second is asked for while the first still runs.
+        ui { val e = editor(project)!!; e.caretModel.moveToOffset(e.document.text.indexOf("greet(") + 2); act(e, "Blood.CheckFile"); act(e, "Blood.ShowCallers") }
+        delay(500)
+        ended(commands.code)
+        ended(commands.code)
+        note("callers: ${commands.code.status}; ${commands.code.output.lines.take(3)}")
+        tab(project, "Packages")
+        val run = commands.packages
+        val before = File(project.basePath, "workspace.blood").readText()
+        clicked(project, "Add…")
+        waitFor("the dialog") { modal { dialog()?.title == "Add Package" } }
+        delay(800)
+        modal {
+            val names = all(dialog()!!).filterIsInstance<javax.swing.JComboBox<*>>().first { it.itemCount > 20 }
+            names.selectedIndex = (0 until names.itemCount).first { names.getItemAt(it).toString().startsWith("http —") }
+            all(dialog()!!).filterIsInstance<JButton>().first { it.text == "Add" }.doClick()
+        }
+        ended(run)
+        clicked(project, "Review…")
+        waitFor("the question") { modal { dialog() != null } }
+        modal { all(dialog()!!).filterIsInstance<JButton>().first { it.text == "Allow and Add" }.doClick() }
+        waitFor("the add to start") { ui { run.phase == Phase.RUNNING } }
+        note("grants while it runs: " + File(project.basePath, "workspace.blood").readText().contains("Grant"))
+        ui { run.stop() }
+        ended(run)
+        note("stopped: ${run.phase} ${run.status}; workspace.blood as before: ${File(project.basePath, "workspace.blood").readText() == before}")
     }
 
     private fun tree(project: Project) = File(project.basePath!!).let { root ->

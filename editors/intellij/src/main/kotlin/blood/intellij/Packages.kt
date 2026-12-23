@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
@@ -28,7 +29,9 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.execution.ParametersListUtil
 import java.nio.file.Path
+import kotlin.io.path.readText
 import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.ui.component.CheckboxRow
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.Link
 import org.jetbrains.jewel.ui.component.ListComboBox
@@ -46,6 +49,7 @@ class Packages(private val project: Project, private val run: Runner) {
         private set
     val folder: Path? get() = folders.getOrNull(chosen)
     private val root = Toolchain.root(project)
+    private var manifests = emptyList<Document>()
 
     fun label(folder: Path): String = root?.relativize(folder)?.toString()?.ifEmpty { folder.fileName.toString() } ?: folder.toString()
 
@@ -63,18 +67,39 @@ class Packages(private val project: Project, private val run: Runner) {
         }
         if (found != folders) { folders = found; chosen = chosen.coerceIn(0, (found.size - 1).coerceAtLeast(0)) }
         val manifest = folder?.let(::manifest)
+        // Read here, off the UI thread, and kept: the permission dialog and Remove look at all of them.
+        manifests = readAction { (found.mapNotNull(::manifest) + listOfNotNull(folder?.let(::grantsManifest))).distinct().mapNotNull(FileDocumentManager.getInstance()::getDocument) }
         dependencies = readAction { manifest?.let { Core.shipped?.dependencies(Sources.text(it).toString()) }.orEmpty() }
     }
 
     fun openManifest() { folder?.let(::manifest)?.let { OpenFileDescriptor(project, it).navigate(true) } }
 
+    /** Whether lock, fetch and update may only use what is downloaded already. */
+    var offline by mutableStateOf(false)
+
     fun pkg(vararg args: String) = run.start("pkg", *args, folder = folder)
+
+    fun online(vararg args: String) = pkg(*args, *offlineFlag())
+
+    private fun offlineFlag() = if (offline) arrayOf("--offline") else emptyArray()
+
+    fun update() {
+        val at = folder ?: return
+        val flag = offlineFlag()
+        run.start("pkg", "update", "--dry-run", *flag, folder = at) { exit, text ->
+            if (exit == 0 && "unchanged" !in text) run.next = Next("Update ${label(at)}") { run.start("pkg", "update", *flag, folder = at) }
+        }
+    }
 
     fun add(args: List<String>) {
         val at = folder ?: return
         run.start("pkg", "add", *args.toTypedArray(), folder = at) { exit, text ->
-            val asked = if (exit == 0) null else Core.shipped?.approval(text)
+            // Only Blood's own packages are added by name; an address does not tell the name.
+            val name = args.indexOf("--name").let { if (it >= 0) args[it + 1] else args[0].takeIf(OWN::matches).orEmpty() }
+            val asked = if (exit == 0) null else Core.shipped?.approval(text, name, dependencies.map { it.name })
             when {
+                asked != null && asked.others.isNotEmpty() ->
+                    run.say(Phase.FAILED, "First allow more for ${asked.others.distinct().joinToString()}: write what is below into its Dep")
                 asked != null -> {
                     run.say(Phase.FAILED, "${args[0]} asks for permissions")
                     run.next = Next("Review…") { approve(at, args, asked) }
@@ -98,7 +123,7 @@ class Packages(private val project: Project, private val run: Runner) {
         var i = 0
         while (i < args.size) { if (args[i] == "--caps" && "--caps" in replaced) i += 2 else kept.add(args[i++]) }
         val all = (kept - "--dry-run" + flags).toTypedArray()
-        run.start("pkg", "add", *all, folder = at) { exit, _ -> if (exit != 0) write(manifest, before) }
+        run.start("pkg", "add", *all, folder = at, undo = restore(at, manifest, before))
     }
 
     fun remove(dependency: Dependency) {
@@ -111,10 +136,18 @@ class Packages(private val project: Project, private val run: Runner) {
         // Other members may rely on the same grants.
         val shared = manifest?.name == "workspace.blood" && folders.any { it != at && manifest(it)?.let { m -> Core.shipped?.dependencies(Sources.text(m).toString()) }.orEmpty().any { d -> d.name == dependency.name } }
         if (dropped != null && !shared) write(manifest, dropped)
-        run.start(*listOfNotNull("pkg", "remove", dependency.name, "--test".takeIf { dependency.forTests }).toTypedArray(), folder = at) { exit, _ ->
-            if (exit != 0 && dropped != null && !shared) write(manifest, before)
-        }
+        run.start(*listOfNotNull("pkg", "remove", dependency.name, "--test".takeIf { dependency.forTests }).toTypedArray(), folder = at,
+            undo = if (dropped != null && !shared) restore(at, manifest, before) else ({}))
     }
+
+    // Puts the grants back, unless the command got as far as changing the package before it was stopped.
+    private fun restore(at: Path, manifest: VirtualFile, before: String): () -> Unit {
+        val own = at.resolve("package.blood")
+        val started = runCatching { own.readText() }.getOrNull()
+        return { if (runCatching { own.readText() }.getOrNull() == started) write(manifest, before) }
+    }
+
+    private companion object { val OWN = Regex("[a-z][a-z0-9_.]*") }
 
     private fun manifest(folder: Path): VirtualFile? = LocalFileSystem.getInstance().findFileByNioFile(folder.resolve("package.blood"))
 
@@ -133,7 +166,7 @@ class Packages(private val project: Project, private val run: Runner) {
 internal fun PackagesTab(project: Project, run: Runner) {
     val root = project.service<Commands>().root
     val packages = remember(root) { Packages(project, run) }
-    LaunchedEffect(run.phase, packages.chosen, root) { packages.refresh() }
+    LaunchedEffect(run.refreshed, packages.chosen, root) { packages.refresh() }
     val quiet = JewelTheme.globalColors.text.info
     val idle = run.phase != Phase.RUNNING
     Tab {
@@ -142,20 +175,17 @@ internal fun PackagesTab(project: Project, run: Runner) {
             return@Tab
         }
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            if (packages.folders.size > 1) ListComboBox(packages.folders.map(packages::label), packages.chosen, { packages.chosen = it }, Modifier.width(180.dp))
+            if (packages.folders.size > 1) ListComboBox(packages.folders.map(packages::label), packages.chosen, { packages.chosen = it; run.next = null }, Modifier.width(180.dp))
             else Text(packages.label(packages.folders[0]))
             Link("package.blood", onClick = packages::openManifest)
         }
         Actions {
             DefaultButton(onClick = { AddPackageDialog.ask(project, packages.folder!!)?.let(packages::add) }, enabled = idle) { Text("Add…") }
-            OutlinedButton(onClick = {
-                run.start("pkg", "update", "--dry-run", folder = packages.folder) { exit, text ->
-                    if (exit == 0 && "unchanged" !in text) run.next = Next("Update") { packages.pkg("update") }
-                }
-            }, enabled = idle) { Text("Update…") }
-            OutlinedButton(onClick = { packages.pkg("lock") }, enabled = idle) { Text("Lock") }
-            OutlinedButton(onClick = { packages.pkg("fetch") }, enabled = idle) { Text("Fetch") }
+            OutlinedButton(onClick = packages::update, enabled = idle) { Text("Update…") }
+            OutlinedButton(onClick = { packages.online("lock") }, enabled = idle) { Text("Lock") }
+            OutlinedButton(onClick = { packages.online("fetch") }, enabled = idle) { Text("Fetch") }
             if (!idle) OutlinedButton(onClick = run::stop) { Text("Stop") }
+            CheckboxRow("Offline", packages.offline, { packages.offline = it })
         }
         if (packages.dependencies.isEmpty()) Text("No dependencies", color = quiet)
         else VerticallyScrollableContainer(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
@@ -168,7 +198,7 @@ internal fun PackagesTab(project: Project, run: Runner) {
                     Actions {
                         Link("Info", onClick = { packages.pkg("info", one.name) }, enabled = idle)
                         Link("Why", onClick = { packages.pkg("why", one.name) }, enabled = idle)
-                        Link("Update", onClick = { packages.pkg("update", one.name) }, enabled = idle)
+                        Link("Update", onClick = { packages.online("update", one.name) }, enabled = idle)
                         Link("Remove…", onClick = { packages.remove(one) }, enabled = idle)
                     }
                 }

@@ -92,8 +92,8 @@ class UsageTest {
 
     @Test fun `grants through the library`() {
         val grant = "Grant { via: [\"http\", \"tls\"], caps: [.Fs] }"
-        val asked = core.approval("pkg: authority approval required (no files modified)\n  direct dependency 'http' requires caps: [.Fs]\n    flags:    --caps Fs\n    grants:   $grant\n")!!
-        assertEquals(Approval("--caps Fs", grant, listOf("direct dependency 'http' requires caps: [.Fs]")), asked)
+        val asked = core.approval("pkg: authority approval required (no files modified)\n  direct dependency 'http' requires caps: [.Fs]\n    flags:    --caps Fs\n    grants:   $grant\n", "http", emptyList())!!
+        assertEquals(Approval("--caps Fs", grant, listOf("direct dependency 'http' requires caps: [.Fs]"), emptyList()), asked)
         val added = core.addGrants("Workspace { members: [\"a\"] }", asked.grants)!!
         assertTrue(grant in added)
         assertTrue("http" !in core.dropGrants(added, "http")!!)

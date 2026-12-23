@@ -91,14 +91,17 @@ pub fn blood_intellij_dependencies(manifest: [u8], mut out: [u8]) -> u32 {
     write_bytes(record.view_of(), mut out)
 }
 
-/// Writes what `blood pkg add` asks for in `output` into `out`: the options, the grants and the wants,
-/// the last two one per line. A NUL ends each of the three. 0 means that it asks for nothing.
+/// Writes what `blood pkg add` asks for in `output` into `out`: the options, the grants, the wants and
+/// the others, the last three one per line. `names` holds the name of the package being added, or an
+/// empty line, and then the dependencies there are. A NUL ends each field. 0 means that it asks for nothing.
 @export("blood_intellij_approval")
-pub fn blood_intellij_approval(output: [u8], mut out: [u8]) -> u32 {
+pub fn blood_intellij_approval(output: [u8], names: [u8], mut out: [u8]) -> u32 {
     let text = try { std.text.from_utf8_slice(output)? } catch { std.Malformed => return 0 }
-    let .Some(a) = approval(text) else { return 0 }
+    let lines = try { std.text.from_utf8_slice(names)?.lines() } catch { std.Malformed => return 0 }
+    let name: str = if lines.len() > 0 { lines[0].clone() } else { "" }
+    let .Some(a) = approval(text, name, lines) else { return 0 }
     let record = std.bytes.Bytes.new()
-    for field in [a.flags.clone(), std.text.join(a.grants, "\n"), std.text.join(a.wants, "\n")] { put(mut record, field) }
+    for field in [a.flags.clone(), std.text.join(a.grants, "\n"), std.text.join(a.wants, "\n"), std.text.join(a.others, "\n")] { put(mut record, field) }
     write_bytes(record.view_of(), mut out)
 }
 

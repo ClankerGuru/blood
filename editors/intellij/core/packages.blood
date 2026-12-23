@@ -57,47 +57,75 @@ priv fn body(text: str, all: Vec<Token>) -> Option<(u64, u64)> {
     .None
 }
 
-/// Adds `grants`, each written as `Grant { .. }`, to the manifest `text`. Those that are there already
-/// are left out. `.None` when there is no manifest or nothing to add.
-pub fn add_grants(text: str, grants: Vec<str>) -> Option<str> {
-    let all = tokens(text)
-    let .Some((top, end)) = body(text, all) else { return .None }
-    if end >= all.len() { return .None }
-    let fresh: Vec<str> = []
-    for grant in grants { if !text.contains(grant) { fresh.push(grant.clone()) } }
-    if fresh.len() == 0 { return .None }
-    let list = std.text.join(fresh, ",\n        ")
-    if after(text, all, top, end, 0, ["grants", ":", "["]) is .Some(first) {
-        let at = all[first - 1].end
-        let rest: str = if closing(text, all, first) == first { "" } else { "," }
-        return .Some("${text[0..at]}\n        ${list}${rest}${text[at..text.len()]}")
+/// `text` up to `end` without the blanks before it.
+priv fn trimmed(text: str, end: u64) -> str {
+    let i = end
+    // Space, tab and line ends.
+    while i > 0 && text.byte(i - 1) <= 32 { i -= 1 }
+    text[0..i].clone()
+}
+
+/// The first or the last package of the `via` between tokens `from` and `to`.
+priv fn via(text: str, all: Vec<Token>, from: u64, to: u64, last: bool) -> str {
+    let .Some(at) = after(text, all, from, to, 0, ["via", ":", "["]) else { return "" }
+    let found: str = ""
+    for i in at..closing(text, all, at) {
+        if string_at(text, all, i) is .Some(name) {
+            found = name
+            if !last { return found }
+        }
     }
-    // On lines of its own, after the last field.
-    let tail = all[end - 1].end
-    .Some("${text[0..tail]}\n    grants: [\n        ${list},\n    ]\n${text[all[end].at..text.len()]}")
+    found
+}
+
+/// Adds `grants`, each written as `Grant { .. }`, to the manifest `text`. One for a package that has a
+/// grant takes its place, because Blood refuses two for one package. `.None` when there is no manifest
+/// or nothing to add.
+pub fn add_grants(text: str, grants: Vec<str>) -> Option<str> {
+    if body(text, tokens(text)) is .None { return .None }
+    let fresh: Vec<str> = []
+    let ends: Vec<str> = []
+    for grant in grants {
+        if text.contains(grant) { continue }
+        fresh.push(grant.clone())
+        let words = tokens(grant)
+        ends.push(via(grant, words, 2, words.len(), true))
+    }
+    if fresh.len() == 0 { return .None }
+    let base = without(text, ends, true) ?? text.clone()
+    let all = tokens(base)
+    let .Some((top, end)) = body(base, all) else { return .None }
+    if end >= all.len() { return .None }
+    let list = std.text.join(fresh, ",\n        ")
+    if after(base, all, top, end, 0, ["grants", ":", "["]) is .Some(first) {
+        let at = all[first - 1].end
+        let rest: str = if closing(base, all, first) == first { "" } else { "," }
+        return .Some("${base[0..at]}\n        ${list}${rest}${base[at..base.len()]}")
+    }
+    // On lines of its own, after the last field and any comment.
+    .Some("${trimmed(base, all[end].at)}\n    grants: [\n        ${list},\n    ]\n${base[all[end].at..base.len()]}")
 }
 
 /// Takes the grants that start at the dependency `name` out of the manifest `text`, because Blood
 /// refuses to remove a dependency that they name. `.None` when there are none.
-pub fn drop_grants(text: str, name: str) -> Option<str> {
+pub fn drop_grants(text: str, name: str) -> Option<str> { without(text, [name.clone()], false) }
+
+/// `text` without the grants whose `via` starts, or with `last` ends, at one of `names`.
+priv fn without(text: str, names: Vec<str>, last: bool) -> Option<str> {
     let all = tokens(text)
     let .Some((top, end)) = body(text, all) else { return .None }
     let .Some(first) = after(text, all, top, end, 0, ["grants", ":", "["]) else { return .None }
-    let last = closing(text, all, first)
+    let stop = closing(text, all, first)
     let out: str = text[0..all[first - 1].end].clone()
     let kept = all[first - 1].end
     let dropped = false
     let left = 0u64
     let i = first
-    while i < last {
+    while i < stop {
         if !spells(text, all, i, ["Grant", "{"]) { i += 1; continue }
-        let stop = closing(text, all, i + 2)
-        let mine = match after(text, all, i + 2, stop, 0, ["via", ":", "["]) {
-            .Some(at) => (string_at(text, all, at) ?? "") == name
-            .None => false
-        }
-        let next = if stop + 1 < last && text[all[stop + 1].at..all[stop + 1].end] == "," { stop + 1 } else { stop }
-        if mine {
+        let close = closing(text, all, i + 2)
+        let next = if close + 1 < stop && text[all[close + 1].at..all[close + 1].end] == "," { close + 1 } else { close }
+        if names.contains(via(text, all, i + 2, close, last)) {
             out = "${out}${text[kept..all[i - 1].end]}"
             kept = all[next].end
             dropped = true
@@ -107,10 +135,10 @@ pub fn drop_grants(text: str, name: str) -> Option<str> {
         i = next + 1
     }
     if !dropped { return .None }
-    // Nothing left: the field goes too, back to the end of what is before `grants: [`.
-    if left == 0 && last < all.len() {
-        let more = last + 1 < end && text[all[last + 1].at..all[last + 1].end] == ","
-        return .Some("${text[0..all[first - 4].end]}${text[all[if more { last + 1 } else { last }].end..text.len()]}")
+    // Nothing left: the field goes too.
+    if left == 0 && stop < all.len() {
+        let more = stop + 1 < end && text[all[stop + 1].at..all[stop + 1].end] == ","
+        return .Some("${trimmed(text, all[first - 3].at)}${text[all[if more { stop + 1 } else { stop }].end..text.len()]}")
     }
     .Some("${out}${text[kept..text.len()]}")
 }
@@ -124,19 +152,35 @@ pub struct Approval {
     pub grants: Vec<str> = []
     /// What is asked, one line for each package.
     pub wants: Vec<str> = []
+    /// Other dependencies that need more in their own `Dep`, which no option of this command gives them.
+    pub others: Vec<str> = []
 }
 
-/// The approval that `output` asks for, or `.None`.
-pub fn approval(output: str) -> Option<Approval> {
+/// The approval that `output` asks for, or `.None`. The package being added is called `name`; when that
+/// is empty, it is the one that is not among the dependencies `known`.
+pub fn approval(output: str, name: str, known: Vec<str>) -> Option<Approval> {
     if find(output, "authority approval required") is .None { return .None }
     let flags: str = ""
+    let targets = 0u64
     let grants: Vec<str> = []
     let wants: Vec<str> = []
+    let others: Vec<str> = []
+    let mine = false
     for line in output.lines() {
         let words: str = line.trim()
-        if words.starts_with("flags:") { flags = words[6..words.len()].trim().clone() }
+        // Every request for a direct dependency has its own options: they must not reach another.
+        if words.starts_with("direct dependency '") {
+            let rest = words[19..words.len()]
+            let who: str = rest[0..find(rest, "'") ?? rest.len()].clone()
+            let head = rest[0..find(rest, " requires ") ?? rest.len()]
+            mine = find(head, " in ") is .None && (if name == "" { !known.contains(who) } else { who == name })
+            if mine { targets += 1 } else { others.push(who) }
+            wants.push(words.clone())
+        }
+        if words.starts_with("transitive dependency") { wants.push(words.clone()); mine = false }
+        if words.starts_with("flags:") && mine { flags = words[6..words.len()].trim().clone() }
         if words.starts_with("grants:") { grants.push(words[7..words.len()].trim().clone()) }
-        if words.starts_with("direct dependency") || words.starts_with("transitive dependency") { wants.push(words.clone()) }
     }
-    .Some(Approval { flags, grants, wants })
+    if targets > 1 { others.push("several packages") }
+    .Some(Approval { flags, grants, wants, others })
 }

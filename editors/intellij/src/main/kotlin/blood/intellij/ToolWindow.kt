@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -38,6 +41,7 @@ import org.jetbrains.jewel.ui.component.CircularProgressIndicator
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.GroupHeader
 import org.jetbrains.jewel.ui.component.Link
+import org.jetbrains.jewel.ui.component.ListComboBox
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.VerticallyScrollableContainer
@@ -69,12 +73,20 @@ private fun CodeTab(project: Project, commands: Commands) {
             return@Tab
         }
         val idle = run.phase != Phase.RUNNING
+        // A workspace has no program of its own, so Run and Build are about one of its packages.
+        val packages = remember(commands.root) { Packages(project, run) }
+        LaunchedEffect(commands.root, run.refreshed) { packages.refresh() }
+        val whole = packages.folders.isEmpty() || commands.root in packages.folders
+        if (!whole) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Run and build:")
+            ListComboBox(packages.folders.map(packages::label), packages.chosen, { packages.chosen = it }, Modifier.width(180.dp))
+        }
         Actions {
             DefaultButton(onClick = { run.start("check") }, enabled = idle) { Text("Check") }
             // These two have a window of their own, with a test tree and a program's input.
             OutlinedButton(onClick = { BloodRun.launch(project, "test") }) { Text("Test") }
-            OutlinedButton(onClick = { BloodRun.launch(project, "run") }) { Text("Run") }
-            OutlinedButton(onClick = { run.start("build") }, enabled = idle) { Text("Build") }
+            OutlinedButton(onClick = { BloodRun.launch(project, "run", if (whole) "" else packages.label(packages.folder!!) + "/") }) { Text("Run") }
+            OutlinedButton(onClick = { run.start("build", folder = if (whole) null else packages.folder) }, enabled = idle) { Text("Build") }
             OutlinedButton(onClick = { run.start("lint") }, enabled = idle) { Text("Lint") }
             if (!idle) OutlinedButton(onClick = run::stop) { Text("Stop") }
         }
@@ -83,12 +95,12 @@ private fun CodeTab(project: Project, commands: Commands) {
                 // It exits with 1 when warnings remain that it cannot fix.
                 if ("dry run: nothing written" in text) {
                     run.say(Phase.PASSED, "Fixes found")
-                    run.next = Next("Apply these fixes") { run.start("lint", "--fix") }
+                    run.next = Next("Apply these fixes") { run.start("lint", "--fix") { _, applied -> if ("committed: wrote" in applied) run.say(Phase.PASSED, run.status) } }
                 }
             } }, enabled = idle)
-            Link("Find dead code", onClick = { run.start("lint", "--dead") { _, _ ->
+            Link("Find dead code", onClick = { run.start("lint", "--dead") { exit, text ->
                 // Finding some is an answer, not a failure.
-                if (run.problem == null) run.say(Phase.PASSED, run.status)
+                if (exit == 1 && "with no live caller" in text) run.say(Phase.PASSED, run.status)
             } }, enabled = idle)
             Link("Test failures again", onClick = { BloodRun.launch(project, "test", given = mapOf("--failed" to "")) })
         }
@@ -143,26 +155,27 @@ internal fun ColumnScope.Result(project: Project, run: Runner) {
     val colors = JewelTheme.globalColors.text
     VerticallyScrollableContainer(Modifier.fillMaxWidth().weight(1f)) {
         SelectionContainer {
-            Text(colored(project, run.output, colors.error, colors.info), Modifier.fillMaxWidth().padding(end = 12.dp), style = JewelTheme.editorTextStyle)
+            Text(colored(project, run, colors.error, colors.info), Modifier.fillMaxWidth().padding(end = 12.dp), style = JewelTheme.editorTextStyle)
         }
     }
 }
 
-private fun colored(project: Project, output: Output, problem: Color, quiet: Color): AnnotatedString = buildAnnotatedString {
+private fun colored(project: Project, run: Runner, problem: Color, quiet: Color): AnnotatedString = buildAnnotatedString {
+    val output = run.output
     if (output.dropped > 0) withStyle(SpanStyle(quiet)) { append("(${output.dropped} earlier lines not shown)\n") }
     output.lines.forEachIndexed { i, line ->
         if (i > 0) append('\n')
-        if (Core.shipped?.isProblem(line) == true) withStyle(SpanStyle(problem)) { linked(project, line) } else linked(project, line)
+        if (Core.shipped?.isProblem(line) == true) withStyle(SpanStyle(problem)) { linked(project, run, line) } else linked(project, run, line)
     }
 }
 
 // [line] with its places underlined and leading there.
-private fun AnnotatedString.Builder.linked(project: Project, line: String) {
+private fun AnnotatedString.Builder.linked(project: Project, run: Runner, line: String) {
     var at = 0
     for (link in Links.find(line)) {
         append(line.substring(at, link.range.first))
         withLink(LinkAnnotation.Clickable("place", TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))) {
-            Links.file(project, link.path)?.let { OpenFileDescriptor(project, it, link.line - 1, link.column - 1).navigate(true) }
+            run.file(link.path)?.let { OpenFileDescriptor(project, it, link.line - 1, link.column - 1).navigate(true) }
         }) { append(line.substring(link.range)) }
         at = link.range.last + 1
     }

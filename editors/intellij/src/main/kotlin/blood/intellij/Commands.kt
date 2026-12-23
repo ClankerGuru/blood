@@ -19,6 +19,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.EditorNotifications
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -65,12 +66,12 @@ class Commands(private val project: Project) : Disposable {
         }
     }
 
-    /** Runs a command in the Code tab and shows the tab. */
-    fun show(vararg args: String) {
+    /** Runs a command in the Code tab, after the one that runs there now, and shows the tab. */
+    fun show(vararg args: String, done: (Int, String) -> Unit = { _, _ -> }) {
         val window = ToolWindowManager.getInstance(project).getToolWindow("Blood") ?: return
         window.activate {
             window.contentManager.contents.firstOrNull { it.displayName == "Code" }?.let(window.contentManager::setSelectedContent)
-            code.start(*args)
+            code.follow { code.start(*args, done = done) }
         }
     }
 
@@ -91,38 +92,47 @@ class Runner(private val project: Project) {
     /** What the last command leads to. */
     var next by mutableStateOf<Next?>(null)
 
+    /** Counts the times that the files on disk were read again after a command. */
+    var refreshed by mutableStateOf(0)
+        private set
+
+    private var following: (() -> Unit)? = null
+    private var at: Path? = null
     @Volatile private var running: OSProcessHandler? = null
     @Volatile private var stopping = false
     @Volatile private var disposed = false
 
     /**
      * Starts `blood` with [args] in [folder], or in the project folder. [done] gets the exit code and the
-     * whole output on the UI thread. Call on the UI thread.
+     * output, the end of it if it is very long, on the UI thread; it is not called after Stop. [undo] is
+     * called whenever the command did not succeed, also when it was stopped or never started. Call on the
+     * UI thread.
      */
-    fun start(vararg args: String, folder: Path? = null, done: (Int, String) -> Unit = { _, _ -> }) {
+    fun start(vararg args: String, folder: Path? = null, undo: () -> Unit = {}, done: (Int, String) -> Unit = { _, _ -> }) {
         if (phase == Phase.RUNNING || disposed) return
         output = Output()
         problem = null
         next = null
-        val root = folder ?: Toolchain.root(project) ?: return settle(Phase.FAILED, "No package.blood in the project folder")
-        val blood = Toolchain.find() ?: return settle(Phase.FAILED, Toolchain.MISSING)
+        val root = folder ?: Toolchain.root(project) ?: return settle(Phase.FAILED, "No package.blood in the project folder").also { undo() }
+        at = root
+        val blood = Toolchain.find() ?: return settle(Phase.FAILED, Toolchain.MISSING).also { undo() }
         // blood reads the files on disk.
         FileDocumentManager.getInstance().saveAllDocuments()
         stopping = false
         val name = args.joinToString(" ")
         settle(Phase.RUNNING, "blood $name")
-        AppExecutorUtil.getAppExecutorService().execute { launch(args[0], name, done, Toolchain.command(blood, root, *args)) }
+        AppExecutorUtil.getAppExecutorService().execute { launch(args[0], name, undo, done, Toolchain.command(blood, root, *args)) }
     }
 
     // Starting a process can block, so it happens off the UI thread.
-    private fun launch(verb: String, name: String, done: (Int, String) -> Unit, command: GeneralCommandLine) {
+    private fun launch(verb: String, name: String, undo: () -> Unit, done: (Int, String) -> Unit, command: GeneralCommandLine) {
         val handler = try {
             OSProcessHandler(command)
         } catch (e: ExecutionException) {
-            return ApplicationManager.getApplication().invokeLater { settle(Phase.FAILED, e.message ?: "blood did not start") }
+            return ApplicationManager.getApplication().invokeLater { settle(Phase.FAILED, e.message ?: "blood did not start"); undo(); ended() }
         }
         running = handler
-        handler.addProcessListener(Relay(verb, name, done))
+        handler.addProcessListener(Relay(verb, name, undo, done))
         handler.startNotify()
         // The tool window has no input line, so a program that reads stdin sees its end.
         handler.processInput.close()
@@ -131,9 +141,21 @@ class Runner(private val project: Project) {
     }
 
     fun stop() {
+        following = null
         stopping = true
         running?.destroyProcess()
     }
+
+    /** Runs [command] now, or when the running one has ended. Only the latest one waits. */
+    fun follow(command: () -> Unit) { if (phase == Phase.RUNNING) following = command else command() }
+
+    private fun ended() {
+        if (phase == Phase.RUNNING) return
+        following?.also { following = null }?.invoke()
+    }
+
+    /** The file that Blood calls [path]: named from the folder it ran in, or from the project's. */
+    fun file(path: String): VirtualFile? = at?.resolve(path)?.let(LocalFileSystem.getInstance()::refreshAndFindFileByNioFile) ?: Links.file(project, path)
 
     /** Puts a wording of ours in place of the summary, for an exit code that means something else than success or failure. */
     fun say(phase: Phase, text: String) = settle(phase, text)
@@ -141,7 +163,7 @@ class Runner(private val project: Project) {
     /** Opens the first error's file at its line. */
     fun openProblem() {
         val at = problem ?: return
-        val file = Toolchain.root(project)?.resolve(at.file)?.let(LocalFileSystem.getInstance()::refreshAndFindFileByNioFile) ?: return
+        val file = file(at.file) ?: return
         OpenFileDescriptor(project, file, (at.line - 1).coerceAtLeast(0), (at.column - 1).coerceAtLeast(0)).navigate(true)
     }
 
@@ -151,7 +173,7 @@ class Runner(private val project: Project) {
     }
 
     /** Passes output on in batches: a program can print far faster than the window draws. */
-    private inner class Relay(private val verb: String, private val name: String, private val done: (Int, String) -> Unit) : ProcessListener {
+    private inner class Relay(private val verb: String, private val name: String, private val undo: () -> Unit, private val done: (Int, String) -> Unit) : ProcessListener {
         private val all = StringBuilder()
         private val began = System.nanoTime()
         private val pending = StringBuilder()
@@ -162,7 +184,8 @@ class Runner(private val project: Project) {
             if (outputType == ProcessOutputTypes.SYSTEM) return
             synchronized(pending) {
                 pending.append(event.text)
-                if (all.length < MAX_PENDING) all.append(event.text)
+                all.append(event.text)
+                if (all.length > MAX_KEPT) all.delete(0, all.length - MAX_KEPT / 2)
                 if (pending.length > MAX_PENDING) pending.delete(0, pending.length - MAX_PENDING)
                 if (scheduled) return
                 scheduled = true
@@ -183,12 +206,21 @@ class Runner(private val project: Project) {
             val headline = summary?.headline ?: "blood $name exited with ${event.exitCode}"
             ApplicationManager.getApplication().invokeLater {
                 running = null
-                if (stopping) return@invokeLater settle(Phase.STOPPED, "blood $name stopped after $time")
+                // Commands write manifests, locks and fixed sources behind the IDE's back.
+                Toolchain.root(project)?.let(LocalFileSystem.getInstance()::findFileByNioFile)?.let { root ->
+                    VfsUtil.markDirty(true, true, root)
+                    LocalFileSystem.getInstance().refreshFiles(listOf(root), true, true) { refreshed++ }
+                }
+                if (stopping) {
+                    settle(Phase.STOPPED, "blood $name stopped after $time")
+                    if (event.exitCode != 0) undo()
+                    return@invokeLater
+                }
                 problem = summary?.takeIf { it.message.isNotEmpty() }
                 settle(if (event.exitCode == 0) Phase.PASSED else Phase.FAILED, "$headline ($time)")
-                // Commands write manifests, locks and fixed sources behind the IDE's back.
-                Toolchain.root(project)?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it.toFile()) }
+                if (event.exitCode != 0) undo()
                 done(event.exitCode, synchronized(pending) { all.toString() })
+                ended()
             }
         }
     }
@@ -200,5 +232,6 @@ class Runner(private val project: Project) {
 
     private companion object {
         const val MAX_PENDING = 200_000
+        const val MAX_KEPT = 8_000_000
     }
 }

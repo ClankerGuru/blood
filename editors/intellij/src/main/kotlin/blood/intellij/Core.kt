@@ -30,7 +30,7 @@ data class Tested(
 data class Dependency(val name: String, val source: String, val forTests: Boolean)
 
 /** What `blood pkg add` wants allowed first: see `Approval` in core/packages.blood. */
-data class Approval(val flags: String, val grants: String, val wants: List<String>)
+data class Approval(val flags: String, val grants: String, val wants: List<String>, val others: List<String>)
 
 /** The plugin's logic, written in Blood: editors/intellij/core. */
 class Core(path: Path) {
@@ -45,7 +45,7 @@ class Core(path: Path) {
     private val arguments = library.function("blood_intellij_arguments", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val tested = library.function("blood_intellij_tested", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val dependencies = library.function("blood_intellij_dependencies", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
-    private val approval = library.function("blood_intellij_approval", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
+    private val approval = library.function("blood_intellij_approval", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG)
     private val grants =
         library.function("blood_intellij_grants", JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, JAVA_BOOLEAN, ADDRESS, JAVA_LONG)
     private val isProblem = library.function("blood_intellij_is_problem", JAVA_BOOLEAN, ADDRESS, JAVA_LONG)
@@ -100,8 +100,17 @@ class Core(path: Path) {
     /** The dependencies a package.blood lists. */
     fun dependencies(manifest: String): List<Dependency> = fields(dependencies, manifest, 3).map { (name, source, test) -> Dependency(name, source, test == "1") }
 
-    /** What the [output] of `blood pkg add` asks to be allowed, or null. */
-    fun approval(output: String): Approval? = fields(approval, output, 3).firstOrNull()?.let { (flags, grants, wants) -> Approval(flags, grants, wants.lines()) }
+    /**
+     * What the [output] of `blood pkg add` asks to be allowed, or null. [name] is the package being added,
+     * empty when only its address is known, and [known] the dependencies there are.
+     */
+    fun approval(output: String, name: String, known: List<String>): Approval? = Arena.ofConfined().use { arena ->
+        val text = arena.text(output)
+        val names = arena.text((listOf(name) + known).joinToString("\n"))
+        val record = library.record(arena) { out, size -> approval.invokeWithArguments(text, text.byteSize(), names, names.byteSize(), out, size) as Int } ?: return null
+        val (flags, grants, wants, others) = record.split('\u0000')
+        Approval(flags, grants, wants.lines(), others.lines().filter(String::isNotEmpty))
+    }
 
     /** A manifest with [grants], one per line, added; null when they are there already. */
     fun addGrants(manifest: String, grants: String): String? = editGrants(manifest, grants, true)

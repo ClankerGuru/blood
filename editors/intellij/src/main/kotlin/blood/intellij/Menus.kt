@@ -38,7 +38,9 @@ abstract class OnFile(private vararg val args: String) : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = subject(e) != null }
     override fun actionPerformed(e: AnActionEvent) {
-        e.project?.service<Commands>()?.show(*args, subject(e) ?: return)
+        // `map .` lists the standard library too; without a path it is the project alone.
+        val at = subject(e) ?: return
+        e.project?.service<Commands>()?.show(*args, *if (at == "." && args[0] == "map") emptyArray() else arrayOf(at))
     }
 }
 
@@ -53,7 +55,14 @@ abstract class OnName(private vararg val args: String) : DumbAwareAction() {
     override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = subject(e) != null && name(e) != null }
 
     override fun actionPerformed(e: AnActionEvent) {
-        e.project?.service<Commands>()?.show("show", *args, name(e) ?: return)
+        val commands = e.project?.service<Commands>() ?: return
+        val name = name(e) ?: return
+        // Several packages may have the name: this file's own comes first.
+        val own = e.getData(CommonDataKeys.EDITOR)?.document?.immutableCharSequence?.let(Sources::namespace)
+        if (own == null || name.startsWith("$own.")) return commands.show("show", *args, name)
+        commands.show("show", *args, "$own.$name") { exit, text ->
+            if (exit != 0 && "not found" in text) commands.code.start("show", *args, name)
+        }
     }
 
     private fun name(e: AnActionEvent): String? {

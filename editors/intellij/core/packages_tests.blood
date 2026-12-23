@@ -38,9 +38,40 @@ test "grants without a comma after the last" {
 
 test "what pkg add asks for" {
     let text: str = "pkg: authority approval required (no files modified)\n  direct dependency 'http' requires caps: [.Fs]\n    manifest: Dep { name: \"http\" }\n    flags:    --caps Clock,Fs\n  transitive dependency 'tls' (via http -> tls) requires caps: [.Fs]\n    grants:   ${ONE}\n"
-    let .Some(a) = approval(text) else { assert false; return }
+    let .Some(a) = approval(text, "http", []) else { assert false; return }
     assert a.flags == "--caps Clock,Fs"
     assert a.grants == [ONE]
     assert a.wants.len() == 2
-    assert approval("pkg: added csv") is .None
+    assert a.others.len() == 0
+    assert approval("pkg: added csv", "", []) is .None
+}
+
+test "options for another dependency are not taken for the new one" {
+    let text: str = "pkg: authority approval required (no files modified)\n  direct dependency 'http' requires caps: [.Net]\n    flags:    --caps Net\n  direct dependency 'tls' requires caps: [.Fs]\n    flags:    --caps Fs\n"
+    let .Some(named) = approval(text, "http", []) else { assert false; return }
+    assert named.flags == "--caps Net"
+    assert named.others == ["tls"]
+    let .Some(unnamed) = approval(text, "", ["tls"]) else { assert false; return }
+    assert unnamed.flags == "--caps Net"
+    assert unnamed.others == ["tls"]
+    let elsewhere: str = "authority approval required\n  direct dependency 'http' in b/package.blood requires caps: [.Net]\n    flags:    --caps Net\n"
+    let .Some(far) = approval(elsewhere, "http", []) else { assert false; return }
+    assert far.flags == ""
+    assert far.others == ["http"]
+}
+
+test "a wider grant takes the place of the one for the same package" {
+    let wide: str = "Grant { via: [\"http\", \"tls\"], caps: [.Fs, .Net] }"
+    let .Some(before) = add_grants("Workspace {\n    members: [\"app\"]\n}\n", [ONE, TWO]) else { assert false; return }
+    let .Some(now) = add_grants(before, [wide.clone()]) else { assert false; return }
+    assert now.contains(wide)
+    assert !now.contains(ONE)
+    assert now.contains(TWO)
+}
+
+test "comments at the end of a manifest stay" {
+    let text: str = "Workspace {\n    members: [\"app\"] // in build order\n    // TODO: tools\n}\n"
+    let .Some(now) = add_grants(text, [TWO]) else { assert false; return }
+    assert now.starts_with("Workspace {\n    members: [\"app\"] // in build order\n    // TODO: tools\n    grants: [\n")
+    assert drop_grants(now, "jwt") == .Some(text.clone())
 }

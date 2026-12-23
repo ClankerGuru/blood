@@ -75,16 +75,17 @@ class AddPackageDialog private constructor(private val project: Project, private
                 textField().bindText(::at).columns(COLUMNS_SHORT).applyToComponent { emptyText.text = "when not in the address" }
             }
             row("Folder in it:") { textField().bindText(::inside).align(AlignX.FILL) }
+            row("Package name:") { textField().bindText(::alias).columns(COLUMNS_SHORT).comment("When it is not the repository’s name") }
             row("Expected hash:") { textField().bindText(::hash).align(AlignX.FILL) }
         }.enabledIf(git.selected)
         separator()
-        row("Call it:") { textField().bindText(::alias).columns(COLUMNS_SHORT).comment("Leave empty for its own name") }
         row { checkBox("Only for tests").bindSelected(::forTests) }
         collapsibleGroup("Permissions") {
             row { comment("Without any of these Blood says what the package asks for, and you can allow it then.") }
             for (line in caps.chunked(5)) row { line.forEach { cell(it) } }
-            row { checkBox("Allow C code").bindSelected(::allowC) }
-            row("Allow callbacks:") { textField().bindText(::callbacks).align(AlignX.FILL).applyToComponent { emptyText.text = "C function names, spaces between" } }
+            lateinit var c: Cell<JBCheckBox>
+            row { c = checkBox("Allow C code").bindSelected(::allowC) }
+            row("Allow callbacks:") { textField().bindText(::callbacks).align(AlignX.FILL).applyToComponent { emptyText.text = "C function names, spaces between" } }.enabledIf(c.selected)
         }
         row { checkBox("Use only what is downloaded already").bindSelected(::offline) }
         row { checkBox("Show what changes first").bindSelected(::trial) }
@@ -94,13 +95,12 @@ class AddPackageDialog private constructor(private val project: Project, private
     private fun arguments(): List<String> = buildList {
         add(when { own.component.isSelected -> picked?.name.orEmpty(); local.component.isSelected -> near.trim().let { if (it.startsWith(".")) it else "./$it" }; else -> address.trim() })
         if (git.component.isSelected) {
-            for ((flag, value) in listOf("--$pin" to at, "--path" to inside, "--hash" to hash)) if (value.isNotBlank()) { add(flag); add(value.trim()) }
+            for ((flag, value) in listOf("--$pin" to at, "--name" to alias, "--path" to inside, "--hash" to hash)) if (value.isNotBlank()) { add(flag); add(value.trim()) }
         }
-        if (alias.isNotBlank()) { add("--name"); add(alias.trim()) }
         if (forTests) add("--test")
         caps.filter { it.isSelected }.takeIf { it.isNotEmpty() }?.let { add("--caps"); add(it.joinToString(",") { box -> box.text }) }
         if (allowC) add("--allow-ffi")
-        for (one in ParametersListUtil.parse(callbacks)) { add("--allow-callback"); add(one) }
+        if (allowC) for (one in ParametersListUtil.parse(callbacks)) { add("--allow-callback"); add(one) }
         if (offline) add("--offline")
         if (trial) add("--dry-run")
     }
