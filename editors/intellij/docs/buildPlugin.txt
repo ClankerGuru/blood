@@ -1,0 +1,26 @@
+> Task :checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :initializeIntellijPlatformPlugin
+> Task :patchPluginXml
+> Task :processResources
+> Task :generateManifest
+> Task :buildCore
+> Task :processTestResources
+> Task :compileKotlin
+> Task :compileJava NO-SOURCE
+> Task :classes
+> Task :jar
+> Task :composedJar
+> Task :prepareTestSandbox
+> Task :prepareTest
+> Task :prepareSandbox
+> Task :buildSearchableOptions SKIPPED
+> Task :prepareJarSearchableOptions SKIPPED
+> Task :jarSearchableOptions SKIPPED
+> Task :buildPlugin
+> Task :compileTestKotlin
+> Task :compileTestJava NO-SOURCE
+> Task :testClasses
+> Task :instrumentTestCode SKIPPED
+> Task :test
+BUILD SUCCESSFUL in 21s
+14 actionable tasks: 14 executed
