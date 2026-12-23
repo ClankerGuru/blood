@@ -1,0 +1,22 @@
+<idea-plugin>
+    <id>blood.intellij</id>
+    <name>Blood</name>
+    <vendor url="https://github.com/ClankerGuru/blood">ClankerGuru</vendor>
+    <description><![CDATA[
+        Support for the Blood programming language: syntax colors, comments and brackets from the
+        TextMate grammar; errors, hover, go to definition, structure and folding from
+        <code>blood lsp</code>; and a Blood tool window that runs check, test and run.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>org.jetbrains.plugins.textmate</depends>
+    <depends>com.intellij.modules.compose</depends>
+    <depends optional="true" config-file="blood-lsp.xml">com.intellij.modules.lsp</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <textmate.bundleProvider implementation="blood.intellij.BloodTextMateBundle"/>
+        <toolWindow id="Blood" anchor="right" icon="/icons/blood.svg"
+                    factoryClass="blood.intellij.BloodWindowFactory"/>
+        <!--demo-->
+    </extensions>
+</idea-plugin>

@@ -1,0 +1,6 @@
+<!-- Loaded only in IDEs that have the LSP API. -->
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <platform.lsp.integrationProvider implementation="blood.intellij.BloodLspProvider"/>
+    </extensions>
+</idea-plugin>
